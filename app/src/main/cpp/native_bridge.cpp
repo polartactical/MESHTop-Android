@@ -69,19 +69,6 @@ struct NativeSession {
 
 NativeSession *session(jlong handle) { return reinterpret_cast<NativeSession *>(handle); }
 
-std::string frameHex(const uint8_t *data, size_t size) {
-    static const char *digits = "0123456789ABCDEF";
-    std::string out;
-    const size_t shown = std::min<size_t>(size, 48);
-    for (size_t i = 0; i < shown; ++i) {
-        if (i) out.push_back(' ');
-        out.push_back(digits[data[i] >> 4]);
-        out.push_back(digits[data[i] & 0x0F]);
-    }
-    if (size > shown) out += " ...";
-    return out;
-}
-
 const char *responseName(uint8_t code) {
     switch (code) {
         case 0: return "RESP_OK"; case 1: return "RESP_ERR";
@@ -210,8 +197,7 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeOnFrame(JNIEnv *env, jobj
         const auto before = s->companion.state;
         std::ostringstream event;
         event << "RX " << responseName(frame[0]) << " (0x" << std::hex << std::uppercase
-              << static_cast<unsigned>(frame[0]) << std::dec << ", " << n << " B): "
-              << frameHex(frame.data(), frame.size());
+              << static_cast<unsigned>(frame[0]) << std::dec << ", " << n << " B)";
         s->recordEvent(event.str());
         s->companion.frame(frame.data(), frame.size());
         if (s->companion.state != before) {
@@ -246,7 +232,7 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativePollOutgoing(JNIEnv *env,
         s->outgoing.pop_front();
     }
     std::ostringstream event;
-    event << "TX (" << frame.size() << " B): " << frameHex(frame.data(), frame.size());
+    event << "TX frame (" << frame.size() << " B)";
     s->recordEvent(event.str());
     auto out = env->NewByteArray(static_cast<jsize>(frame.size()));
     if (out && !frame.empty()) env->SetByteArrayRegion(out, 0, static_cast<jsize>(frame.size()), reinterpret_cast<const jbyte *>(frame.data()));
