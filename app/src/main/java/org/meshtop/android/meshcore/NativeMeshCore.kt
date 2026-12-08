@@ -13,4 +13,5 @@ object NativeMeshCore {
     external fun nativePollOutgoing(handle: Long): ByteArray?
     external fun nativeSendText(handle: Long, conversationId: String, message: String): Boolean
     external fun nativeSnapshot(handle: Long): String
+    external fun nativeDrainEvents(handle: Long): String
 }
