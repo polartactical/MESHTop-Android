@@ -125,6 +125,9 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
     val ble by vm.bleDiagnostics.collectAsState()
     val radio by vm.snapshot.collectAsState()
     val transport by vm.transportState.collectAsState()
+    val parseError by vm.snapshotParseError.collectAsState()
+    val rawSnapshot by vm.snapshotRaw.collectAsState()
+    val protocolEvents by vm.protocolEvents.collectAsState()
     val context = LocalContext.current
     val handshakeStatus = when (radio.stateName) {
         "Connected" -> "R_READY / companion protocol ready"
@@ -141,6 +144,10 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
             appendLine("TX: ${ble.txProperties}; RX: ${ble.rxProperties}; write mode: ${ble.writeMode}")
             appendLine("Notifications: ${ble.localNotifications}; CCCD: ${ble.cccdStatus}")
             appendLine("Protocol: ${radio.stateName} — ${radio.status}")
+            appendLine("Snapshot parse error: $parseError")
+            if (parseError != "None") appendLine("Raw native snapshot: $rawSnapshot")
+            appendLine("Recent native protocol events:")
+            protocolEvents.takeLast(40).forEach { appendLine(it) }
             appendLine("Handshake: $handshakeStatus")
             appendLine("Identity: ${radio.selfName}; firmware: ${radio.firmware}; battery: ${radio.batteryMv}")
             appendLine("Contacts: ${radio.contacts.size}; channels: ${radio.channels.size}; conversations: ${radio.conversations.size}")
@@ -181,6 +188,7 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
         ))
         DiagnosticCard("RADIO COMPANION PROTOCOL", listOf(
             "Protocol state" to radio.stateName,
+            "Snapshot parse error" to parseError,
             "Handshake / readiness" to handshakeStatus,
             "Protocol status" to radio.status,
             "Radio identity" to radio.selfName.ifBlank { "Not received" },
@@ -206,6 +214,19 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
             "Last TX bytes (hex)" to ble.lastTxHex,
             "Last event" to ble.lastEvent
         ))
+        DiagnosticCard("NATIVE PROTOCOL TRACE", listOf(
+            "Events captured" to protocolEvents.size.toString(),
+            "Latest event" to (protocolEvents.lastOrNull() ?: "No native events yet"),
+            "Snapshot parser" to parseError
+        ))
+        if (parseError != "None") {
+            DiagnosticCard("RAW NATIVE SNAPSHOT", listOf("JSON (truncated)" to rawSnapshot))
+        }
+        if (protocolEvents.isNotEmpty()) {
+            DiagnosticCard("RECENT NATIVE EVENTS", protocolEvents.takeLast(24).mapIndexed { index, event ->
+                "Event ${protocolEvents.size - minOf(24, protocolEvents.size) + index + 1}" to event
+            })
+        }
         Text(
             "Diagnostic guidance: if notifications received remains 0, investigate GATT notification subscription or radio output. If RX increases but protocol stays Syncing, the companion frames are arriving but the protocol handshake/synchronization is not completing. If protocol reaches Connected but contacts/channels remain empty, investigate the relevant radio responses.",
             color = Muted, fontSize = 11.sp
