@@ -1,0 +1,16 @@
+package org.meshtop.android.meshcore
+
+/** JNI facade for the upstream MESHtop Companion implementation. */
+object NativeMeshCore {
+    init { System.loadLibrary("meshtop_companion") }
+
+    external fun nativeCreate(): Long
+    external fun nativeDestroy(handle: Long)
+    external fun nativeConnected(handle: Long, deviceName: String)
+    external fun nativeDisconnected(handle: Long)
+    external fun nativeOnFrame(handle: Long, bytes: ByteArray)
+    external fun nativeTick(handle: Long)
+    external fun nativePollOutgoing(handle: Long): ByteArray?
+    external fun nativeSendText(handle: Long, conversationId: String, message: String): Boolean
+    external fun nativeSnapshot(handle: Long): String
+}
