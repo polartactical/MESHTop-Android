@@ -28,6 +28,14 @@ struct NativeSession {
     std::deque<std::vector<uint8_t>> outgoing;
     std::mutex stateMutex;
     bool changed = true;
+    std::mutex eventMutex;
+    std::deque<std::string> events;
+
+    void recordEvent(const std::string &message) {
+        std::lock_guard<std::mutex> lock(eventMutex);
+        events.push_back(message);
+        while (events.size() > 120) events.pop_front();
+    }
 
     NativeSession() {
         companion.nowMs = [] {
@@ -43,6 +51,7 @@ struct NativeSession {
             std::lock_guard<std::mutex> lock(queueMutex);
             if (outgoing.size() < 64) outgoing.push_back(frame);
         };
+        companion.log = [this](const std::string &message) { recordEvent("CORE " + message); };
         companion.onChange = [this] {
             std::lock_guard<std::mutex> lock(stateMutex);
             changed = true;
@@ -59,6 +68,37 @@ struct NativeSession {
 };
 
 NativeSession *session(jlong handle) { return reinterpret_cast<NativeSession *>(handle); }
+
+std::string frameHex(const uint8_t *data, size_t size) {
+    static const char *digits = "0123456789ABCDEF";
+    std::string out;
+    const size_t shown = std::min<size_t>(size, 48);
+    for (size_t i = 0; i < shown; ++i) {
+        if (i) out.push_back(' ');
+        out.push_back(digits[data[i] >> 4]);
+        out.push_back(digits[data[i] & 0x0F]);
+    }
+    if (size > shown) out += " ...";
+    return out;
+}
+
+const char *responseName(uint8_t code) {
+    switch (code) {
+        case 0: return "RESP_OK"; case 1: return "RESP_ERR";
+        case 2: return "RESP_CONTACTS_START"; case 3: return "RESP_CONTACT";
+        case 4: return "RESP_END_OF_CONTACTS"; case 5: return "RESP_SELF_INFO";
+        case 6: return "RESP_SENT"; case 7: return "RESP_CONTACT_MSG_RECV";
+        case 8: return "RESP_CHANNEL_MSG_RECV"; case 9: return "RESP_CURR_TIME";
+        case 10: return "RESP_NO_MORE_MESSAGES"; case 12: return "RESP_BATT_AND_STORAGE";
+        case 13: return "RESP_DEVICE_INFO"; case 16: return "RESP_CONTACT_MSG_RECV_V3";
+        case 17: return "RESP_CHANNEL_MSG_RECV_V3"; case 18: return "RESP_CHANNEL_INFO";
+        case 24: return "RESP_STATS"; case 0x80: return "PUSH_ADVERT";
+        case 0x81: return "PUSH_PATH_UPDATED"; case 0x82: return "PUSH_SEND_CONFIRMED";
+        case 0x83: return "PUSH_MSG_WAITING"; case 0x88: return "PUSH_LOG_RX_DATA";
+        case 0x89: return "PUSH_TRACE_DATA"; case 0x8A: return "PUSH_NEW_ADVERT";
+        default: return "UNKNOWN";
+    }
+}
 
 std::string jsonEscape(const std::string &s) {
     std::ostringstream o;
@@ -147,13 +187,15 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeConnected(JNIEnv *env, jo
     if (!s) return;
     // Keep the UI loop and protocol client on the same serialized call path.
     if (deviceName) s->companion.devName = fromJString(env, deviceName);
+    s->recordEvent("SESSION connected; device=" + s->companion.devName);
     s->companion.connected();
+    s->recordEvent("SESSION startup; state=" + std::string(st::radioStateName(s->companion.state)));
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_meshtop_android_meshcore_NativeMeshCore_nativeDisconnected(JNIEnv *, jobject, jlong handle) {
     auto *s = session(handle);
-    if (s) s->companion.disconnected();
+    if (s) { s->recordEvent("SESSION disconnected"); s->companion.disconnected(); }
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -164,13 +206,32 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeOnFrame(JNIEnv *env, jobj
     if (n <= 0 || n > 4096) return;
     std::vector<uint8_t> frame(static_cast<size_t>(n));
     env->GetByteArrayRegion(bytes, 0, n, reinterpret_cast<jbyte *>(frame.data()));
-    if (!env->ExceptionCheck()) s->companion.frame(frame.data(), frame.size());
+    if (!env->ExceptionCheck()) {
+        const auto before = s->companion.state;
+        std::ostringstream event;
+        event << "RX " << responseName(frame[0]) << " (0x" << std::hex << std::uppercase
+              << static_cast<unsigned>(frame[0]) << std::dec << ", " << n << " B): "
+              << frameHex(frame.data(), frame.size());
+        s->recordEvent(event.str());
+        s->companion.frame(frame.data(), frame.size());
+        if (s->companion.state != before) {
+            s->recordEvent("STATE " + std::string(st::radioStateName(before)) + " -> " +
+                           st::radioStateName(s->companion.state) + ": " + s->companion.status);
+        }
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_org_meshtop_android_meshcore_NativeMeshCore_nativeTick(JNIEnv *, jobject, jlong handle) {
     auto *s = session(handle);
-    if (s) s->companion.tick();
+    if (s) {
+        const auto before = s->companion.state;
+        s->companion.tick();
+        if (s->companion.state != before) {
+            s->recordEvent("STATE " + std::string(st::radioStateName(before)) + " -> " +
+                           st::radioStateName(s->companion.state) + ": " + s->companion.status);
+        }
+    }
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -184,6 +245,9 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativePollOutgoing(JNIEnv *env,
         frame = std::move(s->outgoing.front());
         s->outgoing.pop_front();
     }
+    std::ostringstream event;
+    event << "TX (" << frame.size() << " B): " << frameHex(frame.data(), frame.size());
+    s->recordEvent(event.str());
     auto out = env->NewByteArray(static_cast<jsize>(frame.size()));
     if (out && !frame.empty()) env->SetByteArrayRegion(out, 0, static_cast<jsize>(frame.size()), reinterpret_cast<const jbyte *>(frame.data()));
     return out;
@@ -234,4 +298,19 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
     }
     o << "]}";
     return toJString(env, o.str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeDrainEvents(JNIEnv *env, jobject, jlong handle) {
+    auto *s = session(handle);
+    if (!s) return toJString(env, "");
+    std::ostringstream out;
+    {
+        std::lock_guard<std::mutex> lock(s->eventMutex);
+        while (!s->events.empty()) {
+            out << s->events.front() << '\n';
+            s->events.pop_front();
+        }
+    }
+    return toJString(env, out.str());
 }
