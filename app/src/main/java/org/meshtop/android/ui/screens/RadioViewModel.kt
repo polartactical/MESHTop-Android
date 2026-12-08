@@ -43,6 +43,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val _transportState = MutableStateFlow("Radio disconnected")
     val transportState: StateFlow<String> = _transportState.asStateFlow()
     private val _snapshot = MutableStateFlow(RadioSnapshot())
+    private val _snapshotParseError = MutableStateFlow("None")
+    val snapshotParseError: StateFlow<String> = _snapshotParseError.asStateFlow()
+    private val _snapshotRaw = MutableStateFlow("")
+    val snapshotRaw: StateFlow<String> = _snapshotRaw.asStateFlow()
+    private val _protocolEvents = MutableStateFlow<List<String>>(emptyList())
+    val protocolEvents: StateFlow<List<String>> = _protocolEvents.asStateFlow()
     private val _bleDiagnostics = MutableStateFlow(BleDiagnostics())
     val bleDiagnostics: StateFlow<BleDiagnostics> = _bleDiagnostics.asStateFlow()
     val snapshot: StateFlow<RadioSnapshot> = _snapshot.asStateFlow()
@@ -114,6 +120,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                         ble.sendFrame(frame)
                     }
                     _snapshot.value = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
+                    val drainedEvents = NativeMeshCore.nativeDrainEvents(nativeHandle)
+                        .lineSequence().filter { it.isNotBlank() }.toList()
+                    if (drainedEvents.isNotEmpty()) {
+                        _protocolEvents.value = (_protocolEvents.value + drainedEvents).takeLast(120)
+                    }
                 }
                 delay(40)
             }
@@ -154,7 +165,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             channels = channels,
             conversations = convs,
         )
-    }.getOrDefault(RadioSnapshot(status = "Could not read companion state"))
+    }.onSuccess {
+        _snapshotParseError.value = "None"
+        _snapshotRaw.value = raw.take(1200)
+    }.onFailure { error ->
+        _snapshotParseError.value = "${error.javaClass.simpleName}: ${error.message ?: "No detail"}"
+        _snapshotRaw.value = raw.take(1200)
+    }.getOrElse {
+        RadioSnapshot(stateName = "Parse error", status = "Snapshot JSON parsing failed")
+    }
 
     override fun onCleared() {
         scanner.stop()
