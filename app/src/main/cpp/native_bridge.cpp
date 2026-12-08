@@ -51,7 +51,6 @@ struct NativeSession {
             std::lock_guard<std::mutex> lock(queueMutex);
             if (outgoing.size() < 64) outgoing.push_back(frame);
         };
-        companion.log = [this](const std::string &message) { recordEvent("CORE " + message); };
         companion.onChange = [this] {
             std::lock_guard<std::mutex> lock(stateMutex);
             changed = true;
@@ -232,7 +231,9 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativePollOutgoing(JNIEnv *env,
         s->outgoing.pop_front();
     }
     std::ostringstream event;
-    event << "TX frame (" << frame.size() << " B)";
+    event << "TX command=0x" << std::hex << std::uppercase
+          << static_cast<unsigned>(frame.empty() ? 0 : frame[0]) << std::dec
+          << " (" << frame.size() << " B)";
     s->recordEvent(event.str());
     auto out = env->NewByteArray(static_cast<jsize>(frame.size()));
     if (out && !frame.empty()) env->SetByteArrayRegion(out, 0, static_cast<jsize>(frame.size()), reinterpret_cast<const jbyte *>(frame.data()));
