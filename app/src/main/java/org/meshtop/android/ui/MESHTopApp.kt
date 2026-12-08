@@ -134,7 +134,7 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
         "Syncing" -> "Waiting for R_READY / initial synchronization"
         else -> "Not ready (${radio.stateName})"
     }
-    val diagnosticReport = remember(ble, radio, transport, handshakeStatus) {
+    val diagnosticReport = remember(ble, radio, transport, handshakeStatus, parseError, rawSnapshot, protocolEvents) {
         buildString {
             appendLine("MESHTop Android diagnostics")
             appendLine("Transport: $transport")
