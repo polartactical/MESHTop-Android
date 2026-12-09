@@ -15,6 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -30,6 +31,10 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import org.meshtop.android.ble.NearbyRadio
 import org.meshtop.android.ui.screens.RadioViewModel
+import org.meshtop.android.ui.screens.RadioConversation
+import org.meshtop.android.ui.screens.RadioMessage
+import java.text.DateFormat
+import java.util.Date
 
 private val Ink = Color(0xFF101619)
 private val Panel = Color(0xFF192328)
@@ -256,6 +261,22 @@ private fun RadioScreen(vm: RadioViewModel) {
     val scanning by vm.scanning.collectAsState()
     val transport by vm.transportState.collectAsState()
     val snapshot by vm.snapshot.collectAsState()
+    var selectedConversationId by remember { mutableStateOf<String?>(null) }
+    val selectedConversation = snapshot.conversations.firstOrNull { it.id == selectedConversationId }
+
+    if (selectedConversation != null) {
+        ConversationScreen(
+            conversation = selectedConversation,
+            connected = snapshot.stateName == "Connected",
+            onBack = { selectedConversationId = null },
+            onSend = { message -> vm.sendText(selectedConversation.id, message) }
+        )
+        return
+    }
+    if (selectedConversationId != null && snapshot.conversations.none { it.id == selectedConversationId }) {
+        selectedConversationId = null
+    }
+
     val permissions = if (Build.VERSION.SDK_INT >= 31) {
         arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
     } else {
@@ -285,15 +306,51 @@ private fun RadioScreen(vm: RadioViewModel) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(devices, key = { it.address }) { radio -> RadioRow(radio) { vm.connect(radio.address, radio.name) } }
             if (snapshot.conversations.isNotEmpty()) {
-                item { SectionLabel("RADIO CONVERSATIONS") }
+                item { SectionLabel("CONVERSATIONS · ${snapshot.conversations.size}") }
                 items(snapshot.conversations, key = { it.id }) { conversation ->
-                    InfoRow(conversation.title, "${if (conversation.isChannel) "Channel" else "Direct message"} · ${conversation.messageCount} messages · ${conversation.unread} unread", conversation.id)
+                    Surface(
+                        color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth().clickable {
+                            vm.markRead(conversation.id)
+                            selectedConversationId = conversation.id
+                        }
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(if (conversation.isChannel) Icons.Default.Tag else Icons.Default.Person, null, tint = Teal)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(conversation.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("${if (conversation.isChannel) "Channel" else "Direct message"} · ${conversation.messageCount} messages", color = Muted, fontSize = 10.sp)
+                            }
+                            if (conversation.unread > 0) {
+                                Surface(color = Teal, shape = RoundedCornerShape(12.dp)) {
+                                    Text(conversation.unread.toString(), color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                }
+                            }
+                            Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                        }
+                    }
                 }
             }
             if (snapshot.contacts.isNotEmpty()) {
                 item { SectionLabel("CONTACTS · ${snapshot.contacts.size}") }
                 items(snapshot.contacts, key = { it.key }) { contact ->
-                    InfoRow(contact.name.ifBlank { contact.key.take(12) }, "${contact.key.take(16)} · type ${contact.type}${if (contact.favorite) " · favourite" else ""}", null)
+                    val canChat = contact.type == 1 && snapshot.stateName == "Connected"
+                    Surface(
+                        color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth().clickable(enabled = canChat) {
+                            val id = vm.openDirectMessage(contact.key)
+                            if (id.isNotBlank()) selectedConversationId = id
+                        }
+                    ) {
+                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Person, null, tint = if (canChat) Teal else Muted)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(contact.name.ifBlank { contact.key.take(12) }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("${contact.key.take(16)} · type ${contact.type}${if (contact.favorite) " · favourite" else ""}", color = Muted, fontSize = 10.sp)
+                            }
+                            if (canChat) Icon(Icons.Default.Chat, null, tint = Teal)
+                        }
+                    }
                 }
             }
             if (snapshot.channels.isNotEmpty()) {
@@ -302,6 +359,99 @@ private fun RadioScreen(vm: RadioViewModel) {
             }
         }
         Text("Pairing is handled by Android's system Bluetooth UI. If prompted, enter the radio's BLE PIN (MeshCore default: 123456 unless changed).", color = Muted, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun ConversationScreen(
+    conversation: RadioConversation,
+    connected: Boolean,
+    onBack: () -> Unit,
+    onSend: (String) -> Boolean
+) {
+    var draft by remember(conversation.id) { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    LaunchedEffect(conversation.id, conversation.messages.size) {
+        if (conversation.messages.isNotEmpty()) listState.animateScrollToItem(conversation.messages.lastIndex)
+    }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Teal) }
+            Column(Modifier.weight(1f)) {
+                Text(conversation.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text(if (conversation.isChannel) "CHANNEL · SLOT ${conversation.id.removePrefix("c:")}" else "DIRECT MESSAGE", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
+            }
+            Text("${conversation.messages.size}", color = Muted, fontSize = 10.sp)
+        }
+        HorizontalDivider(color = Panel)
+        if (conversation.messages.isEmpty()) {
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("No messages in this conversation yet.", color = Muted, fontSize = 13.sp)
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 6.dp)
+            ) {
+                items(conversation.messages) { message -> MessageBubble(message) }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { if (it.length <= 300) draft = it },
+                modifier = Modifier.weight(1f),
+                enabled = connected,
+                placeholder = { Text(if (connected) "Message (150 UTF-8 bytes max)" else "Connect to the radio to send") },
+                maxLines = 3,
+                shape = RoundedCornerShape(14.dp)
+            )
+            IconButton(
+                enabled = connected && draft.isNotBlank(),
+                onClick = {
+                    if (onSend(draft.trim())) draft = ""
+                }
+            ) {
+                Icon(Icons.Default.Send, "Send message", tint = if (connected && draft.isNotBlank()) Teal else Muted)
+            }
+        }
+        Text("MeshCore companion messages are limited to 150 UTF-8 bytes. Longer text is safely clipped by the protocol client.", color = Muted, fontSize = 9.sp)
+    }
+}
+
+@Composable
+private fun MessageBubble(message: RadioMessage) {
+    val time = remember(message.timestamp) {
+        if (message.timestamp > 0) DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp)) else ""
+    }
+    val status = when (message.status) {
+        1 -> "Sending"
+        2 -> "Sent"
+        3 -> "Delivered"
+        4 -> "Failed"
+        else -> if (message.mine) "Sent" else ""
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = if (message.mine) Arrangement.End else Arrangement.Start
+    ) {
+        Surface(
+            color = if (message.mine) Color(0xFF16483F) else Panel,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.widthIn(max = 320.dp)
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (!message.mine) Text(message.who, color = Teal, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text(message.text, color = Color.White, fontSize = 14.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(time, color = Muted, fontSize = 9.sp)
+                    if (status.isNotBlank()) Text(status, color = if (message.status == 4) Amber else Teal, fontSize = 9.sp)
+                    if (message.hops >= 0 && !message.mine) Text("${message.hops} hops", color = Muted, fontSize = 9.sp)
+                }
+            }
+        }
     }
 }
 

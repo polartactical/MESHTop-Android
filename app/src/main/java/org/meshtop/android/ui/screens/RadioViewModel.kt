@@ -18,8 +18,12 @@ import org.meshtop.android.ble.BleDiagnostics
 import org.meshtop.android.ble.MeshCoreBleClient
 import org.meshtop.android.meshcore.NativeMeshCore
 
- data class RadioContact(val key: String, val name: String, val type: Int, val favorite: Boolean)
- data class RadioConversation(val id: String, val title: String, val isChannel: Boolean, val unread: Int, val messageCount: Int)
+data class RadioContact(val key: String, val name: String, val type: Int, val favorite: Boolean)
+data class RadioMessage(val who: String, val text: String, val timestamp: Long, val mine: Boolean, val status: Int, val hops: Int)
+data class RadioConversation(
+    val id: String, val title: String, val isChannel: Boolean, val unread: Int,
+    val messageCount: Int, val messages: List<RadioMessage> = emptyList()
+)
  data class RadioChannel(val index: Int, val name: String, val kind: Int)
  data class RadioSnapshot(
     val stateName: String = "Off",
@@ -34,6 +38,7 @@ import org.meshtop.android.meshcore.NativeMeshCore
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
+    private val historyStore = ChatHistoryStore(app.applicationContext)
     private val scanner = BleScanner()
     val devices = scanner.devices.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val scanning = scanner.scanning.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
@@ -42,7 +47,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val nativeHandle = NativeMeshCore.nativeCreate()
     private val _transportState = MutableStateFlow("Radio disconnected")
     val transportState: StateFlow<String> = _transportState.asStateFlow()
-    private val _snapshot = MutableStateFlow(RadioSnapshot())
+    private val _snapshot = MutableStateFlow(RadioSnapshot(conversations = historyStore.loadLast()))
     private val _snapshotParseError = MutableStateFlow("None")
     val snapshotParseError: StateFlow<String> = _snapshotParseError.asStateFlow()
     private val _snapshotRaw = MutableStateFlow("")
@@ -53,6 +58,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     val bleDiagnostics: StateFlow<BleDiagnostics> = _bleDiagnostics.asStateFlow()
     val snapshot: StateFlow<RadioSnapshot> = _snapshot.asStateFlow()
     private var pumpStarted = false
+    private var lastHistorySignature = ""
+    private var historyLoadedForRadio = ""
     @Volatile private var nativeClosed = false
 
     private val ble = MeshCoreBleClient(
@@ -99,7 +106,19 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendText(conversationId: String, text: String): Boolean = synchronized(nativeLock) {
-        !nativeClosed && NativeMeshCore.nativeSendText(nativeHandle, conversationId, text)
+        if (nativeClosed || _snapshot.value.stateName != "Connected") return@synchronized false
+        NativeMeshCore.nativeSendText(nativeHandle, conversationId, text)
+    }
+
+    fun openDirectMessage(contactKey: String): String = synchronized(nativeLock) {
+        if (nativeClosed) return@synchronized ""
+        NativeMeshCore.nativeOpenDm(nativeHandle, contactKey).also {
+            if (it.isNotBlank()) _snapshot.value = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
+        }
+    }
+
+    fun markRead(conversationId: String) = synchronized(nativeLock) {
+        if (!nativeClosed) NativeMeshCore.nativeMarkRead(nativeHandle, conversationId)
     }
 
     private fun startProtocolPump() {
@@ -119,7 +138,35 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                         val frame = NativeMeshCore.nativePollOutgoing(nativeHandle) ?: break
                         ble.sendFrame(frame)
                     }
-                    _snapshot.value = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
+                    val liveSnapshot = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
+                    val radioKey = listOf(liveSnapshot.selfName, liveSnapshot.deviceName)
+                        .filter { it.isNotBlank() }.joinToString("|")
+                    if (radioKey.isNotBlank()) {
+                        if (historyLoadedForRadio != radioKey) {
+                            val saved = historyStore.load(radioKey)
+                            _snapshot.value = mergeHistory(liveSnapshot, saved)
+                            historyLoadedForRadio = radioKey
+                        } else {
+                            _snapshot.value = mergeHistory(liveSnapshot, _snapshot.value.conversations)
+                        }
+                        val current = _snapshot.value
+                        val signature = buildString {
+                            append(radioKey)
+                            current.conversations.forEach { conversation ->
+                                append('|').append(conversation.id).append(':').append(conversation.messages.size)
+                                conversation.messages.forEach { message ->
+                                    append(';').append(message.timestamp).append('/').append(message.who)
+                                        .append('/').append(message.text).append('/').append(message.status)
+                                }
+                            }
+                        }
+                        if (signature != lastHistorySignature) {
+                            historyStore.save(radioKey, current.conversations)
+                            lastHistorySignature = signature
+                        }
+                    } else if (liveSnapshot.conversations.isNotEmpty()) {
+                        _snapshot.value = liveSnapshot
+                    }
                     val drainedEvents = NativeMeshCore.nativeDrainEvents(nativeHandle)
                         .lineSequence().filter { it.isNotBlank() }.toList()
                     if (drainedEvents.isNotEmpty()) {
@@ -129,6 +176,32 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 delay(40)
             }
         }
+    }
+
+    private fun mergeHistory(live: RadioSnapshot, saved: List<RadioConversation>): RadioSnapshot {
+        if (saved.isEmpty()) return live
+        val savedById = saved.associateBy { it.id }
+        val liveById = live.conversations.associateBy { it.id }
+        val ids = (savedById.keys + liveById.keys).toList()
+        val merged = ids.map { id ->
+            val current = liveById[id]
+            val previous = savedById[id]
+            if (current == null) {
+                previous!!
+            } else if (previous == null) {
+                current
+            } else {
+                val messages = (previous.messages + current.messages)
+                    .distinctBy { listOf(it.timestamp.toString(), it.who, it.text) }
+                    .sortedBy { it.timestamp }
+                current.copy(
+                    unread = current.unread,
+                    messageCount = maxOf(current.messageCount, messages.size),
+                    messages = messages
+                )
+            }
+        }.sortedWith(compareByDescending<RadioConversation> { it.isChannel }.thenBy { it.id })
+        return live.copy(conversations = merged)
     }
 
     private fun parseSnapshot(raw: String): RadioSnapshot = runCatching {
@@ -151,7 +224,21 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val convs = buildList {
             if (convsJson != null) for (i in 0 until convsJson.length()) {
                 val item = convsJson.getJSONObject(i)
-                add(RadioConversation(item.optString("id"), item.optString("title"), item.optBoolean("channel"), item.optInt("unread"), item.optInt("messageCount")))
+                val messagesJson = item.optJSONArray("messages")
+                val messages = buildList {
+                    if (messagesJson != null) for (j in 0 until messagesJson.length()) {
+                        val message = messagesJson.getJSONObject(j)
+                        add(RadioMessage(
+                            message.optString("who"), message.optString("text"),
+                            message.optLong("timestamp"), message.optBoolean("mine"),
+                            message.optInt("status"), message.optInt("hops", -1)
+                        ))
+                    }
+                }
+                add(RadioConversation(
+                    item.optString("id"), item.optString("title"), item.optBoolean("channel"),
+                    item.optInt("unread"), item.optInt("messageCount"), messages
+                ))
             }
         }
         RadioSnapshot(
@@ -185,6 +272,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 NativeMeshCore.nativeDestroy(nativeHandle)
             }
         }
+        historyStore.closeStore()
         super.onCleared()
     }
 }
