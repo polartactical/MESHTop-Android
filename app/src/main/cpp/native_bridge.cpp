@@ -281,6 +281,27 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSendText(JNIEnv *env, job
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeOpenDm(JNIEnv *env, jobject, jlong handle, jstring contactKey) {
+    auto *s = session(handle);
+    if (!s || !contactKey) return toJString(env, "");
+    const std::string key = fromJString(env, contactKey);
+    for (auto &contact : s->companion.contacts) {
+        if (contact.key.str() == key) {
+            st::Conv &conversation = s->companion.openDm(contact);
+            return toJString(env, conversation.id);
+        }
+    }
+    return toJString(env, "");
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeMarkRead(JNIEnv *env, jobject, jlong handle, jstring conversationId) {
+    auto *s = session(handle);
+    if (!s || !conversationId) return;
+    s->companion.markRead(fromJString(env, conversationId));
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, jobject, jlong handle) {
     auto *s = session(handle);
     if (!s) return toJString(env, "{}");
@@ -314,7 +335,18 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
         if (i) o.put(',');
         o << "{\"id\":" << jsonQuote(v.id) << ",\"title\":" << jsonQuote(v.title)
           << ",\"channel\":" << (v.isChannel ? "true" : "false") << ",\"unread\":" << v.unread
-          << ",\"messageCount\":" << v.msgs.size() << '}';
+          << ",\"messageCount\":" << v.msgs.size() << ",\"messages\":[";
+        for (size_t j = 0; j < v.msgs.size(); ++j) {
+            const auto &m = v.msgs[j];
+            if (j) o.put(',');
+            o << "{\"who\":" << jsonQuote(m.who)
+              << ",\"text\":" << jsonQuote(m.text)
+              << ",\"timestamp\":" << m.ts
+              << ",\"mine\":" << (m.mine ? "true" : "false")
+              << ",\"status\":" << static_cast<int>(m.status)
+              << ",\"hops\":" << m.hops << '}';
+        }
+        o << "]}";
     }
     o << "]}";
     return toJString(env, o.str());
