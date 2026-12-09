@@ -38,6 +38,7 @@ data class RadioConversation(
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
+    private val historyStore = ChatHistoryStore(app.applicationContext)
     private val scanner = BleScanner()
     val devices = scanner.devices.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val scanning = scanner.scanning.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
@@ -46,7 +47,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val nativeHandle = NativeMeshCore.nativeCreate()
     private val _transportState = MutableStateFlow("Radio disconnected")
     val transportState: StateFlow<String> = _transportState.asStateFlow()
-    private val _snapshot = MutableStateFlow(RadioSnapshot())
+    private val _snapshot = MutableStateFlow(RadioSnapshot(conversations = historyStore.loadLast()))
     private val _snapshotParseError = MutableStateFlow("None")
     val snapshotParseError: StateFlow<String> = _snapshotParseError.asStateFlow()
     private val _snapshotRaw = MutableStateFlow("")
@@ -57,6 +58,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     val bleDiagnostics: StateFlow<BleDiagnostics> = _bleDiagnostics.asStateFlow()
     val snapshot: StateFlow<RadioSnapshot> = _snapshot.asStateFlow()
     private var pumpStarted = false
+    private var lastHistorySignature = ""
+    private var historyLoadedForRadio = ""
     @Volatile private var nativeClosed = false
 
     private val ble = MeshCoreBleClient(
@@ -135,7 +138,34 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                         val frame = NativeMeshCore.nativePollOutgoing(nativeHandle) ?: break
                         ble.sendFrame(frame)
                     }
-                    _snapshot.value = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
+                    val liveSnapshot = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
+                    val radioKey = liveSnapshot.selfName.ifBlank { liveSnapshot.deviceName }
+                    if (radioKey.isNotBlank()) {
+                        if (historyLoadedForRadio != radioKey) {
+                            val saved = historyStore.load(radioKey)
+                            _snapshot.value = mergeHistory(liveSnapshot, saved)
+                            historyLoadedForRadio = radioKey
+                        } else {
+                            _snapshot.value = mergeHistory(liveSnapshot, _snapshot.value.conversations)
+                        }
+                        val current = _snapshot.value
+                        val signature = buildString {
+                            append(radioKey)
+                            current.conversations.forEach { conversation ->
+                                append('|').append(conversation.id).append(':').append(conversation.messages.size)
+                                conversation.messages.forEach { message ->
+                                    append(';').append(message.timestamp).append('/').append(message.who)
+                                        .append('/').append(message.text).append('/').append(message.status)
+                                }
+                            }
+                        }
+                        if (signature != lastHistorySignature) {
+                            historyStore.save(radioKey, current.conversations)
+                            lastHistorySignature = signature
+                        }
+                    } else if (liveSnapshot.conversations.isNotEmpty()) {
+                        _snapshot.value = liveSnapshot
+                    }
                     val drainedEvents = NativeMeshCore.nativeDrainEvents(nativeHandle)
                         .lineSequence().filter { it.isNotBlank() }.toList()
                     if (drainedEvents.isNotEmpty()) {
@@ -145,6 +175,32 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 delay(40)
             }
         }
+    }
+
+    private fun mergeHistory(live: RadioSnapshot, saved: List<RadioConversation>): RadioSnapshot {
+        if (saved.isEmpty()) return live
+        val savedById = saved.associateBy { it.id }
+        val liveById = live.conversations.associateBy { it.id }
+        val ids = (savedById.keys + liveById.keys).toList()
+        val merged = ids.map { id ->
+            val current = liveById[id]
+            val previous = savedById[id]
+            if (current == null) {
+                previous!!
+            } else if (previous == null) {
+                current
+            } else {
+                val messages = (previous.messages + current.messages)
+                    .distinctBy { listOf(it.timestamp.toString(), it.who, it.text) }
+                    .sortedBy { it.timestamp }
+                current.copy(
+                    unread = current.unread,
+                    messageCount = maxOf(current.messageCount, messages.size),
+                    messages = messages
+                )
+            }
+        }.sortedWith(compareByDescending<RadioConversation> { it.isChannel }.thenBy { it.id })
+        return live.copy(conversations = merged)
     }
 
     private fun parseSnapshot(raw: String): RadioSnapshot = runCatching {
@@ -215,6 +271,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 NativeMeshCore.nativeDestroy(nativeHandle)
             }
         }
+        historyStore.closeStore()
         super.onCleared()
     }
 }
