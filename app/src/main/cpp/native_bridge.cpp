@@ -133,23 +133,6 @@ std::string jsonQuote(const std::string &s) {
     return out.str();
 }
 
-std::string jsonEscape(const std::string &s) {
-    std::ostringstream o;
-    for (unsigned char c : s) {
-        switch (c) {
-            case '"': o << "\\\""; break;
-            case '\\': o << "\\\\"; break;
-            case '\b': o << "\\b"; break;
-            case '\f': o << "\\f"; break;
-            case '\n': o << "\\n"; break;
-            case '\r': o << "\\r"; break;
-            case '\t': o << "\\t"; break;
-            default: if (c < 0x20) o << ' '; else o << static_cast<char>(c);
-        }
-    }
-    return o.str();
-}
-
 jstring toJString(JNIEnv *env, const std::string &s) {
     std::vector<jchar> utf16;
     utf16.reserve(s.size());
