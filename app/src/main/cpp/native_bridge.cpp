@@ -86,6 +86,53 @@ const char *responseName(uint8_t code) {
     }
 }
 
+std::string jsonQuote(const std::string &s) {
+    std::ostringstream out;
+    out << '"';
+    auto emitUnicode = [&out](uint16_t value) {
+        static const char *hex = "0123456789abcdef";
+        out << "\\u" << hex[(value >> 12) & 0x0F] << hex[(value >> 8) & 0x0F]
+            << hex[(value >> 4) & 0x0F] << hex[value & 0x0F];
+    };
+    for (size_t i = 0; i < s.size();) {
+        const uint8_t b0 = static_cast<uint8_t>(s[i]);
+        uint32_t cp = 0xFFFD;
+        size_t count = 1;
+        if (b0 < 0x80) cp = b0;
+        else if ((b0 & 0xE0) == 0xC0 && i + 1 < s.size()) {
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]);
+            if ((b1 & 0xC0) == 0x80) { cp = ((b0 & 0x1F) << 6) | (b1 & 0x3F); count = 2; }
+        } else if ((b0 & 0xF0) == 0xE0 && i + 2 < s.size()) {
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]), b2 = static_cast<uint8_t>(s[i + 2]);
+            if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80) {
+                cp = ((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F); count = 3;
+            }
+        } else if ((b0 & 0xF8) == 0xF0 && i + 3 < s.size()) {
+            const uint8_t b1 = static_cast<uint8_t>(s[i + 1]), b2 = static_cast<uint8_t>(s[i + 2]), b3 = static_cast<uint8_t>(s[i + 3]);
+            if ((b1 & 0xC0) == 0x80 && (b2 & 0xC0) == 0x80 && (b3 & 0xC0) == 0x80) {
+                cp = ((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F); count = 4;
+            }
+        }
+        i += count;
+        if (cp == '"' || cp == '\\') out << '\\' << static_cast<char>(cp);
+        else if (cp == '\b') out << "\\b";
+        else if (cp == '\f') out << "\\f";
+        else if (cp == '\n') out << "\\n";
+        else if (cp == '\r') out << "\\r";
+        else if (cp == '\t') out << "\\t";
+        else if (cp < 0x20) emitUnicode(static_cast<uint16_t>(cp));
+        else if (cp < 0x80) out << static_cast<char>(cp);
+        else if (cp <= 0xFFFF) emitUnicode(static_cast<uint16_t>(cp));
+        else if (cp <= 0x10FFFF) {
+            cp -= 0x10000;
+            emitUnicode(static_cast<uint16_t>(0xD800 + (cp >> 10)));
+            emitUnicode(static_cast<uint16_t>(0xDC00 + (cp & 0x3FF)));
+        } else emitUnicode(0xFFFD);
+    }
+    out << '"';
+    return out.str();
+}
+
 std::string jsonEscape(const std::string &s) {
     std::ostringstream o;
     for (unsigned char c : s) {
@@ -257,30 +304,33 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
     const auto &c = s->companion;
     std::ostringstream o;
     o << "{\"state\":" << static_cast<int>(c.state)
-      << ",\"stateName\":\"" << jsonEscape(st::radioStateName(c.state)) << "\""
-      << ",\"status\":\"" << jsonEscape(c.status) << "\""
-      << ",\"deviceName\":\"" << jsonEscape(c.devName) << "\""
-      << ",\"selfName\":\"" << jsonEscape(c.selfName) << "\""
-      << ",\"firmware\":\"" << jsonEscape(c.fwVersion) << "\""
+      << ",\"stateName\":" << jsonQuote(st::radioStateName(c.state))
+      << ",\"status\":" << jsonQuote(c.status)
+      << ",\"deviceName\":" << jsonQuote(c.devName)
+      << ",\"selfName\":" << jsonQuote(c.selfName)
+      << ",\"firmware\":" << jsonQuote(c.fwVersion)
       << ",\"batteryMv\":" << c.battMv << ",\"contacts\":[";
     for (size_t i = 0; i < c.contacts.size(); ++i) {
         const auto &v = c.contacts[i];
-        if (i) o << ',';
-        o << "{\"key\":\"" << jsonEscape(v.key.str()) << "\",\"name\":\"" << jsonEscape(v.name.str())
-          << "\",\"type\":" << static_cast<int>(v.type) << ",\"favorite\":" << (v.fav() ? "true" : "false") << '}';
+        if (i) o.put(',');
+        o << "{\"key\":" << jsonQuote(v.key.str())
+          << ",\"name\":" << jsonQuote(v.name.str())
+          << ",\"type\":" << static_cast<int>(v.type)
+          << ",\"favorite\":" << (v.fav() ? "true" : "false") << '}';
     }
     o << "],\"channels\":[";
     for (size_t i = 0; i < c.channels.size(); ++i) {
         const auto &v = c.channels[i];
-        if (i) o << ',';
-        o << "{\"index\":" << v.idx << ",\"name\":\"" << jsonEscape(v.name) << "\",\"kind\":" << static_cast<int>(v.kind) << '}';
+        if (i) o.put(',');
+        o << "{\"index\":" << v.idx << ",\"name\":" << jsonQuote(v.name)
+          << ",\"kind\":" << static_cast<int>(v.kind) << '}';
     }
     o << "],\"conversations\":[";
     for (size_t i = 0; i < c.convs.size(); ++i) {
         const auto &v = c.convs[i];
-        if (i) o << ',';
-        o << "{\"id\":\"" << jsonEscape(v.id) << "\",\"title\":\"" << jsonEscape(v.title)
-          << "\",\"channel\":" << (v.isChannel ? "true" : "false") << ",\"unread\":" << v.unread
+        if (i) o.put(',');
+        o << "{\"id\":" << jsonQuote(v.id) << ",\"title\":" << jsonQuote(v.title)
+          << ",\"channel\":" << (v.isChannel ? "true" : "false") << ",\"unread\":" << v.unread
           << ",\"messageCount\":" << v.msgs.size() << '}';
     }
     o << "]}";
