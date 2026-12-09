@@ -139,7 +139,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                         ble.sendFrame(frame)
                     }
                     val liveSnapshot = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
-                    val radioKey = liveSnapshot.selfName.ifBlank { liveSnapshot.deviceName }
+                    val radioKey = listOf(liveSnapshot.selfName, liveSnapshot.deviceName)
+                        .filter { it.isNotBlank() }.joinToString("|")
                     if (radioKey.isNotBlank()) {
                         if (historyLoadedForRadio != radioKey) {
                             val saved = historyStore.load(radioKey)
