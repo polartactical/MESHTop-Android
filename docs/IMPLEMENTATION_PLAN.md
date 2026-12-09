@@ -20,7 +20,7 @@
 
 ## Remaining feature work
 - Extend messaging: emoji picker, attachments/binary messages, message retry, delivery details and richer contact/conversation actions.
-- Add persistence (Room) for local chat history, settings and node watch lists.
+- Extend local history storage with retention controls, export/backup and optional encrypted-at-rest storage; add settings and node watch lists.
 - Port upstream model algorithms for feed, node/route mapping, alerts and My Nodes.
 - Implement CoreScope read-only API/WebSocket integration and privacy tests. Radio-only mode must not contact CoreScope; radio-originated data must never be sent to CoreScope.
 - Implement MapLibre presentation, packet streak overlays, day/night styles and verified PMTiles v3 offline support.
@@ -33,3 +33,8 @@
 - Release AAB: `app/build/outputs/bundle/release/app-release.aab`
 
 Release signing remains under the owner's control. Do not commit signing keys or passwords.
+
+
+## Local chat history
+- MESHTop 0.3.1 stores conversation metadata and message transcripts in an app-private SQLite database keyed by radio identity. History is restored on launch and merged with the live companion transcript after reconnect.
+- The radio remains authoritative for live delivery status and remote receipt; locally cached history is not proof of delivery.
