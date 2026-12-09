@@ -18,8 +18,12 @@ import org.meshtop.android.ble.BleDiagnostics
 import org.meshtop.android.ble.MeshCoreBleClient
 import org.meshtop.android.meshcore.NativeMeshCore
 
- data class RadioContact(val key: String, val name: String, val type: Int, val favorite: Boolean)
- data class RadioConversation(val id: String, val title: String, val isChannel: Boolean, val unread: Int, val messageCount: Int)
+data class RadioContact(val key: String, val name: String, val type: Int, val favorite: Boolean)
+data class RadioMessage(val who: String, val text: String, val timestamp: Long, val mine: Boolean, val status: Int, val hops: Int)
+data class RadioConversation(
+    val id: String, val title: String, val isChannel: Boolean, val unread: Int,
+    val messageCount: Int, val messages: List<RadioMessage> = emptyList()
+)
  data class RadioChannel(val index: Int, val name: String, val kind: Int)
  data class RadioSnapshot(
     val stateName: String = "Off",
@@ -99,7 +103,19 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendText(conversationId: String, text: String): Boolean = synchronized(nativeLock) {
-        !nativeClosed && NativeMeshCore.nativeSendText(nativeHandle, conversationId, text)
+        if (nativeClosed || _snapshot.value.stateName != "Connected") return@synchronized false
+        NativeMeshCore.nativeSendText(nativeHandle, conversationId, text)
+    }
+
+    fun openDirectMessage(contactKey: String): String = synchronized(nativeLock) {
+        if (nativeClosed) return@synchronized ""
+        NativeMeshCore.nativeOpenDm(nativeHandle, contactKey).also {
+            if (it.isNotBlank()) _snapshot.value = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
+        }
+    }
+
+    fun markRead(conversationId: String) = synchronized(nativeLock) {
+        if (!nativeClosed) NativeMeshCore.nativeMarkRead(nativeHandle, conversationId)
     }
 
     private fun startProtocolPump() {
@@ -151,7 +167,21 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val convs = buildList {
             if (convsJson != null) for (i in 0 until convsJson.length()) {
                 val item = convsJson.getJSONObject(i)
-                add(RadioConversation(item.optString("id"), item.optString("title"), item.optBoolean("channel"), item.optInt("unread"), item.optInt("messageCount")))
+                val messagesJson = item.optJSONArray("messages")
+                val messages = buildList {
+                    if (messagesJson != null) for (j in 0 until messagesJson.length()) {
+                        val message = messagesJson.getJSONObject(j)
+                        add(RadioMessage(
+                            message.optString("who"), message.optString("text"),
+                            message.optLong("timestamp"), message.optBoolean("mine"),
+                            message.optInt("status"), message.optInt("hops", -1)
+                        ))
+                    }
+                }
+                add(RadioConversation(
+                    item.optString("id"), item.optString("title"), item.optBoolean("channel"),
+                    item.optInt("unread"), item.optInt("messageCount"), messages
+                ))
             }
         }
         RadioSnapshot(
