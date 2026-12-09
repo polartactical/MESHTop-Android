@@ -12,6 +12,8 @@ object NativeMeshCore {
     external fun nativeTick(handle: Long)
     external fun nativePollOutgoing(handle: Long): ByteArray?
     external fun nativeSendText(handle: Long, conversationId: String, message: String): Boolean
+    external fun nativeOpenDm(handle: Long, contactKey: String): String
+    external fun nativeMarkRead(handle: Long, conversationId: String)
     external fun nativeSnapshot(handle: Long): String
     external fun nativeDrainEvents(handle: Long): String
 }
