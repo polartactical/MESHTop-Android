@@ -13,8 +13,8 @@ android {
         applicationId = "org.meshtop.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.2.3-json-fix"
+        versionCode = 6
+        versionName = "0.3.0-messaging-alpha"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
             cmake { cppFlags += listOf("-std=c++17", "-fexceptions", "-frtti") }
