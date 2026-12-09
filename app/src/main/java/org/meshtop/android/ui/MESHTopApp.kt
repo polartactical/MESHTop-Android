@@ -292,7 +292,7 @@ private fun RadioScreen(vm: RadioViewModel) {
                 Text(snapshot.stateName.uppercase(), color = if (snapshot.stateName == "Connected") Teal else Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 Text(transport, color = Color.White, fontSize = 13.sp)
                 if (snapshot.deviceName.isNotBlank()) Text(snapshot.deviceName, color = Muted, fontSize = 11.sp)
-                if (snapshot.selfName.isNotBlank()) Text("Radio identity: \${snapshot.selfName}", color = Muted, fontSize = 11.sp)
+                if (snapshot.selfName.isNotBlank()) Text("Radio identity: ${snapshot.selfName}", color = Muted, fontSize = 11.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { permissionLauncher.launch(permissions) }, enabled = !scanning) {
                         Icon(Icons.Default.BluetoothSearching, null); Spacer(Modifier.width(6.dp)); Text("Scan radios")
@@ -302,11 +302,11 @@ private fun RadioScreen(vm: RadioViewModel) {
                 }
             }
         }
-        Text(if (scanning) "SCANNING FOR MESHCORE COMPANIONS…" else "\${devices.size} COMPANION CANDIDATES", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+        Text(if (scanning) "SCANNING FOR MESHCORE COMPANIONS…" else "${devices.size} COMPANION CANDIDATES", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(devices, key = { it.address }) { radio -> RadioRow(radio) { vm.connect(radio.address, radio.name) } }
             if (snapshot.conversations.isNotEmpty()) {
-                item { SectionLabel("CONVERSATIONS · \${snapshot.conversations.size}") }
+                item { SectionLabel("CONVERSATIONS · ${snapshot.conversations.size}") }
                 items(snapshot.conversations, key = { it.id }) { conversation ->
                     Surface(
                         color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth().clickable {
@@ -319,7 +319,7 @@ private fun RadioScreen(vm: RadioViewModel) {
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(conversation.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text("\${if (conversation.isChannel) "Channel" else "Direct message"} · \${conversation.messageCount} messages", color = Muted, fontSize = 10.sp)
+                                Text("${if (conversation.isChannel) "Channel" else "Direct message"} · ${conversation.messageCount} messages", color = Muted, fontSize = 10.sp)
                             }
                             if (conversation.unread > 0) {
                                 Surface(color = Teal, shape = RoundedCornerShape(12.dp)) {
@@ -332,7 +332,7 @@ private fun RadioScreen(vm: RadioViewModel) {
                 }
             }
             if (snapshot.contacts.isNotEmpty()) {
-                item { SectionLabel("CONTACTS · \${snapshot.contacts.size}") }
+                item { SectionLabel("CONTACTS · ${snapshot.contacts.size}") }
                 items(snapshot.contacts, key = { it.key }) { contact ->
                     val canChat = contact.type == 1 && snapshot.stateName == "Connected"
                     Surface(
@@ -346,7 +346,7 @@ private fun RadioScreen(vm: RadioViewModel) {
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(contact.name.ifBlank { contact.key.take(12) }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text("\${contact.key.take(16)} · type \${contact.type}\${if (contact.favorite) " · favourite" else ""}", color = Muted, fontSize = 10.sp)
+                                Text("${contact.key.take(16)} · type ${contact.type}${if (contact.favorite) " · favourite" else ""}", color = Muted, fontSize = 10.sp)
                             }
                             if (canChat) Icon(Icons.Default.Chat, null, tint = Teal)
                         }
@@ -355,7 +355,7 @@ private fun RadioScreen(vm: RadioViewModel) {
             }
             if (snapshot.channels.isNotEmpty()) {
                 item { SectionLabel("CHANNELS") }
-                items(snapshot.channels, key = { it.index }) { channel -> InfoRow(channel.name, "Radio slot \${channel.index}", null) }
+                items(snapshot.channels, key = { it.index }) { channel -> InfoRow(channel.name, "Radio slot ${channel.index}", null) }
             }
         }
         Text("Pairing is handled by Android's system Bluetooth UI. If prompted, enter the radio's BLE PIN (MeshCore default: 123456 unless changed).", color = Muted, fontSize = 10.sp)
@@ -379,9 +379,9 @@ private fun ConversationScreen(
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Teal) }
             Column(Modifier.weight(1f)) {
                 Text(conversation.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text(if (conversation.isChannel) "CHANNEL · SLOT \${conversation.id.removePrefix("c:")}" else "DIRECT MESSAGE", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
+                Text(if (conversation.isChannel) "CHANNEL · SLOT ${conversation.id.removePrefix("c:")}" else "DIRECT MESSAGE", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
             }
-            Text("\${conversation.messages.size}", color = Muted, fontSize = 10.sp)
+            Text("${conversation.messages.size}", color = Muted, fontSize = 10.sp)
         }
         HorizontalDivider(color = Panel)
         if (conversation.messages.isEmpty()) {
@@ -448,7 +448,7 @@ private fun MessageBubble(message: RadioMessage) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(time, color = Muted, fontSize = 9.sp)
                     if (status.isNotBlank()) Text(status, color = if (message.status == 4) Amber else Teal, fontSize = 9.sp)
-                    if (message.hops >= 0 && !message.mine) Text("\${message.hops} hops", color = Muted, fontSize = 9.sp)
+                    if (message.hops >= 0 && !message.mine) Text("${message.hops} hops", color = Muted, fontSize = 9.sp)
                 }
             }
         }
