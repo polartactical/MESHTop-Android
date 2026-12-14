@@ -33,7 +33,7 @@ data class RadioConversation(
 )
  data class RadioChannel(val index: Int, val name: String, val kind: Int)
  data class HeardPacket(
-    val type: Int, val flood: Boolean, val hops: List<String>, val snr: Double, val rssi: Int,
+    val receivedAt: Long, val type: Int, val flood: Boolean, val hops: List<String>, val snr: Double, val rssi: Int,
     val id: Long, val key: String, val name: String, val role: Int,
     val hasLocation: Boolean, val latitude: Double, val longitude: Double,
     val channel: String, val sender: String, val sourceHash: Int
@@ -288,7 +288,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     if (hopJson != null) for (j in 0 until hopJson.length()) add(hopJson.optString(j))
                 }
                 add(HeardPacket(
-                    type = item.optInt("type"), flood = item.optBoolean("flood"), hops = hops,
+                    receivedAt = item.optLong("receivedAt"), type = item.optInt("type"), flood = item.optBoolean("flood"), hops = hops,
                     snr = item.optDouble("snr"), rssi = item.optInt("rssi"), id = item.optLong("id"),
                     key = item.optString("key"), name = item.optString("name"), role = item.optInt("role"),
                     hasLocation = item.optBoolean("hasLocation"), latitude = item.optDouble("lat"),
