@@ -11,14 +11,11 @@
 - Host-side regression test script using the upstream fake-radio test.
 - APK and AAB Gradle build variants are configured; no release APK/AAB has yet been built or signed in this environment.
 
-## Phase 4 validation still required
-1. Verify direct-message delivery receipts using two radios; confirm that a returned receipt changes the message to Delivered.
-2. Confirm that a direct message with no receipt is labelled "No delivery receipt", not "Failed".
-3. Test channel sends. Channel messages do not have per-recipient delivery receipts; verify only observed repeater relay evidence where available.
-4. Test repeater detail, favorite/unfavorite, share contact, forget saved route, route trace, and remove contact on a real radio.
-5. Receive messages while a conversation is open and while the conversation list is visible.
-6. Verify unread counters, mark-read behaviour, reconnect handling and message ordering.
-7. Keep protocol diagnostics free of PINs, message bodies and private keys.
+## Phase 4 validation status
+- **Confirmed on real hardware:** BLE scanning/connection, GATT communication, companion handshake, direct messaging and channel messaging.
+- **Still pending:** verify the exact direct-message delivery-receipt status transitions with two radios; verify channel relay evidence when a repeater is available; exercise repeater management and route tracing on a real network.
+- Continue checking incoming messages with a conversation open and with the conversation list visible, unread counters, mark-read behaviour, reconnect handling and message ordering.
+- Keep protocol diagnostics free of PINs, message bodies and private keys.
 
 ## Phase 5 — Live map and packet visualisation (0.3.3 in progress)
 
