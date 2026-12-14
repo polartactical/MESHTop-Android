@@ -35,6 +35,7 @@ import org.meshtop.android.ui.screens.RadioConversation
 import org.meshtop.android.ui.screens.RadioMessage
 import org.meshtop.android.ui.screens.RadioContact
 import org.meshtop.android.ui.screens.LiveMapScreen
+import org.meshtop.android.ui.screens.PacketFeedScreen
 import org.meshtop.android.BuildConfig
 import java.text.DateFormat
 import java.util.Date
@@ -107,7 +108,7 @@ private fun MainPage(page: String, vm: RadioViewModel) {
         "MESH" -> RadioScreen(vm)
         "STATUS" -> DiagnosticsScreen(vm)
         "MAP" -> LiveMapScreen(vm)
-        "FEED" -> PlaceholderScreen("NETWORK FEED", "Radio packet events and CoreScope traffic will appear here.", Icons.Default.List)
+        "FEED" -> PacketFeedScreen(vm)
         "CHATTER" -> PlaceholderScreen("CHATTER", "Regional channel activity from CoreScope will appear here.", Icons.Default.Forum)
         "MY NODES" -> PlaceholderScreen("MY NODES", "Saved nodes, activity and quiet-node alerts will appear here.", Icons.Default.Hub)
         else -> PlaceholderScreen("RADIO STATUS", "Companion connection, radio health, packet rate and data-source diagnostics.", Icons.Default.MonitorHeart)
