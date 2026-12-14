@@ -121,7 +121,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 packet.id,
                 resolved.map { matches -> LatLng(matches.single().latitude, matches.single().longitude) }
             )
-        }.distinctBy { it.packetId }.takeLast(60)
+        }.distinctBy { it.packetId to it.points }.takeLast(60)
     }
 
     MapLibre.getInstance(context)
