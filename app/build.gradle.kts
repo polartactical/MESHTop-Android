@@ -1,10 +1,10 @@
-val gitCommit = providers.environmentVariable("GIT_COMMIT").orElse("unknown").get()
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+val gitCommit = providers.environmentVariable("GIT_COMMIT").orElse("unknown").get()
 
 android {
     namespace = "org.meshtop.android"
