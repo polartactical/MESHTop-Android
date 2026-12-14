@@ -55,6 +55,9 @@ struct NativeSession {
             std::lock_guard<std::mutex> lock(stateMutex);
             changed = true;
         };
+        companion.log = [this](const std::string &line) {
+            recordEvent(line);
+        };
         companion.onResult = [this](bool, const std::string &) {
             std::lock_guard<std::mutex> lock(stateMutex);
             changed = true;
