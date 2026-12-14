@@ -7,16 +7,21 @@
 - Imported upstream portable C++ companion client and its direct dependencies; no ESP32/LVGL firmware is compiled.
 - JNI adapter for companion lifecycle, frame exchange, periodic tick, outgoing frames, send-text operation and radio/contact/channel/conversation snapshots, including the in-memory message transcript.
 - First usable MESH messaging flow: conversation list, channel transcripts, direct-message creation for chat contacts, message composition/sending, read/unread handling, timestamps and basic send status.
+- Phase 4 increment 0.3.2: repeater contact detail and management actions (favorite, share, forget route, route trace, remove); direct-message no-receipt state is distinct from a send failure; channel relay evidence is exposed separately from recipient delivery.
 - Host-side regression test script using the upstream fake-radio test.
 - APK and AAB Gradle build variants are configured; no release APK/AAB has yet been built or signed in this environment.
 
-## Next milestone: hardware messaging validation
-1. Open each configured channel and confirm that the transcript is populated from the radio.
-2. Open a chat-capable contact and confirm a direct conversation is created.
-3. Send a short channel message and a short direct message; verify radio acceptance, send status and remote receipt.
-4. Receive messages while a conversation is open and while the conversation list is visible.
-5. Verify unread counters, mark-read behaviour, reconnect handling and message ordering.
-6. Add instrumentation logs that never contain PINs, message bodies or private keys.
+## Phase 4 validation still required
+1. Verify direct-message delivery receipts using two radios; confirm that a returned receipt changes the message to Delivered.
+2. Confirm that a direct message with no receipt is labelled "No delivery receipt", not "Failed".
+3. Test channel sends. Channel messages do not have per-recipient delivery receipts; verify only observed repeater relay evidence where available.
+4. Test repeater detail, favorite/unfavorite, share contact, forget saved route, route trace, and remove contact on a real radio.
+5. Receive messages while a conversation is open and while the conversation list is visible.
+6. Verify unread counters, mark-read behaviour, reconnect handling and message ordering.
+7. Keep protocol diagnostics free of PINs, message bodies and private keys.
+
+## Deferred
+- Persistent chat history debugging remains on the backburner; the 0.3.1 persistence implementation is not considered fully working.
 
 ## Remaining feature work
 - Extend messaging: emoji picker, attachments/binary messages, message retry, delivery details and richer contact/conversation actions.
@@ -35,6 +40,7 @@
 Release signing remains under the owner's control. Do not commit signing keys or passwords.
 
 
-## Local chat history
-- MESHTop 0.3.1 stores conversation metadata and message transcripts in an app-private SQLite database keyed by radio identity. History is restored on launch and merged with the live companion transcript after reconnect.
+## Local chat history (backburner)
+- MESHTop 0.3.1 stores conversation metadata and message transcripts in an app-private SQLite database keyed by radio identity. The feature is not currently considered reliable and is deferred for later debugging.
 - The radio remains authoritative for live delivery status and remote receipt; locally cached history is not proof of delivery.
+- Channel messages do not expose a per-recipient delivery receipt. The companion can observe repeaters forwarding a channel message; that is relay evidence, not proof that a channel member received it.
