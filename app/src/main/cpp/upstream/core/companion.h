@@ -42,7 +42,7 @@ struct RChannel {
   std::string shareLink() const;  // meshcore://channel/add?name=..&secret=..
 };
 
-enum MsgStatus : uint8_t { MS_NONE = 0, MS_SENDING, MS_SENT, MS_DELIVERED, MS_FAILED };
+enum MsgStatus : uint8_t { MS_NONE = 0, MS_SENDING, MS_SENT, MS_DELIVERED, MS_FAILED, MS_UNCONFIRMED };
 
 // One repeater heard re-sending a message you sent (from the radio's raw-receive log, push 0x88)
 struct Repeat {
