@@ -11,6 +11,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <utility>
 
 #include "upstream/core/companion.h"
 
@@ -30,6 +31,9 @@ struct NativeSession {
     bool changed = true;
     std::mutex eventMutex;
     std::deque<std::string> events;
+    struct HeardPacketRecord { st::HeardPkt packet; int64_t receivedAt = 0; };
+    std::mutex heardMutex;
+    std::deque<HeardPacketRecord> heardPackets;
 
     void recordEvent(const std::string &message) {
         std::lock_guard<std::mutex> lock(eventMutex);
@@ -65,6 +69,15 @@ struct NativeSession {
         companion.onMessage = [this](const st::Conv &, const st::RMsg &) {
             std::lock_guard<std::mutex> lock(stateMutex);
             changed = true;
+        };
+        companion.onHeard = [this](const st::HeardPkt &packet) {
+            std::lock_guard<std::mutex> lock(heardMutex);
+            const auto receivedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
+                std::chrono::system_clock::now().time_since_epoch()).count();
+            st::HeardPkt safePacket = packet;
+            safePacket.text.clear();
+            heardPackets.push_back({std::move(safePacket), receivedAt});
+            while (heardPackets.size() > 80) heardPackets.pop_front();
         };
     }
 };
@@ -395,6 +408,36 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
               << ",\"heardByCount\":" << m.heard.size() << '}';
         }
         o << "]}";
+    }
+    o << "],\"heardPackets\":[";
+    {
+        std::lock_guard<std::mutex> lock(s->heardMutex);
+        bool firstPacket = true;
+        for (const auto &record : s->heardPackets) {
+            const auto &packet = record.packet;
+            if (!firstPacket) o.put(',');
+            firstPacket = false;
+            o << "{\"receivedAt\":" << record.receivedAt
+              << ",\"type\":" << static_cast<unsigned>(packet.type)
+              << ",\"flood\":" << (packet.flood ? "true" : "false")
+              << ",\"hops\":[";
+            for (size_t h = 0; h < packet.hops.size(); ++h) {
+                if (h) o.put(',');
+                o << jsonQuote(packet.hops[h]);
+            }
+            o << "],\"snr\":" << packet.snr
+              << ",\"rssi\":" << packet.rssi
+              << ",\"id\":" << packet.id
+              << ",\"key\":" << jsonQuote(packet.key)
+              << ",\"name\":" << jsonQuote(packet.name)
+              << ",\"role\":" << static_cast<unsigned>(packet.role)
+              << ",\"hasLocation\":" << (packet.hasLoc ? "true" : "false")
+              << ",\"lat\":" << packet.lat
+              << ",\"lon\":" << packet.lon
+              << ",\"channel\":" << jsonQuote(packet.channel)
+              << ",\"sender\":" << jsonQuote(packet.sender)
+              << ",\"srcHash\":" << packet.srcHash << '}';
+        }
     }
     o << "]}";
     return toJString(env, o.str());

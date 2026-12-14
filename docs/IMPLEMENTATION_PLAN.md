@@ -11,14 +11,34 @@
 - Host-side regression test script using the upstream fake-radio test.
 - APK and AAB Gradle build variants are configured; no release APK/AAB has yet been built or signed in this environment.
 
-## Phase 4 validation still required
-1. Verify direct-message delivery receipts using two radios; confirm that a returned receipt changes the message to Delivered.
-2. Confirm that a direct message with no receipt is labelled "No delivery receipt", not "Failed".
-3. Test channel sends. Channel messages do not have per-recipient delivery receipts; verify only observed repeater relay evidence where available.
-4. Test repeater detail, favorite/unfavorite, share contact, forget saved route, route trace, and remove contact on a real radio.
-5. Receive messages while a conversation is open and while the conversation list is visible.
-6. Verify unread counters, mark-read behaviour, reconnect handling and message ordering.
-7. Keep protocol diagnostics free of PINs, message bodies and private keys.
+## Phase 4 validation status
+- **Confirmed on real hardware:** BLE scanning/connection, GATT communication, companion handshake, direct messaging and channel messaging.
+- **Still pending:** verify the exact direct-message delivery-receipt status transitions with two radios; verify channel relay evidence when a repeater is available; exercise repeater management and route tracing on a real network.
+- Continue checking incoming messages with a conversation open and with the conversation list visible, unread counters, mark-read behaviour, reconnect handling and message ordering.
+- Keep protocol diagnostics free of PINs, message bodies and private keys.
+
+## Phase 5 — Live map and packet visualisation (0.3.3 in progress)
+
+### Implemented in the first 0.3.3 increment
+- Added MapLibre Native Android and an online vector basemap using the OpenFreeMap Fiord style.
+- Replaced the MAP placeholder with a live radio map. It plots geolocated contacts and location-bearing adverts reported by the connected companion.
+- Connected the upstream companion `onHeard` callback to a bounded native packet-history buffer (80 entries). The Android snapshot exposes packet type, flood/direct routing flag, hop prefixes, SNR/RSSI, packet ID, advert identity/location, channel/sender metadata and receive time. Message bodies are deliberately not copied into the map/feed packet model.
+- Added a local FEED view for radio-heard packet metadata.
+- Draws a packet path only when it is a flooded packet with at least two hops and every hop prefix resolves to exactly one geolocated contact. Ambiguous or incomplete paths are omitted rather than guessed.
+- Kept BLE transport, companion protocol handling and messaging operations unchanged.
+
+### 0.3.3 limitations / validation
+- The map currently requires an internet connection for its basemap. Offline PMTiles support is not included in this first increment.
+- Packet paths depend on the radio's receive log and known contact coordinates. A radio with no geolocated contacts can show the basemap and packet feed but no mapped route.
+- The path renderer intentionally does not invent positions for unknown repeater hops. Repeater coverage and multi-hop path rendering still need real network testing.
+- CoreScope has not been connected in this increment. Radio-originated data remains local; there is no upload path.
+- Verify MapLibre rendering, node markers, packet feed updates and path overlays on the user's Android device. The GitHub CI build is the compile/test gate.
+
+### Next Phase 5 increments
+1. Validate packet metadata and path rendering with two radios; add route/trace overlays using actual companion trace results.
+2. Implement CoreScope as a strictly read-only, opt-in source, with tests proving radio-only mode never contacts it and radio-originated data is never uploaded.
+3. Add filters, map style controls and node selection/details.
+4. Implement and test PMTiles v3 offline map packs, including attribution and storage limits.
 
 ## Deferred
 - Persistent chat history debugging remains on the backburner; the 0.3.1 persistence implementation is not considered fully working.
