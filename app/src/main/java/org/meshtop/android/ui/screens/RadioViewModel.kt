@@ -18,8 +18,15 @@ import org.meshtop.android.ble.BleDiagnostics
 import org.meshtop.android.ble.MeshCoreBleClient
 import org.meshtop.android.meshcore.NativeMeshCore
 
-data class RadioContact(val key: String, val name: String, val type: Int, val favorite: Boolean)
-data class RadioMessage(val who: String, val text: String, val timestamp: Long, val mine: Boolean, val status: Int, val hops: Int)
+data class RadioContact(
+    val key: String, val name: String, val type: Int, val favorite: Boolean,
+    val pathLen: Int = -1, val lastAdvert: Long = 0, val hasLocation: Boolean = false,
+    val latitude: Double = 0.0, val longitude: Double = 0.0
+)
+data class RadioMessage(
+    val who: String, val text: String, val timestamp: Long, val mine: Boolean,
+    val status: Int, val hops: Int, val heardByCount: Int = 0
+)
 data class RadioConversation(
     val id: String, val title: String, val isChannel: Boolean, val unread: Int,
     val messageCount: Int, val messages: List<RadioMessage> = emptyList()
@@ -121,6 +128,26 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (!nativeClosed) NativeMeshCore.nativeMarkRead(nativeHandle, conversationId)
     }
 
+    fun setFavorite(contactKey: String, favorite: Boolean) = synchronized(nativeLock) {
+        if (!nativeClosed && _snapshot.value.stateName == "Connected") NativeMeshCore.nativeSetFavorite(nativeHandle, contactKey, favorite)
+    }
+
+    fun removeContact(contactKey: String) = synchronized(nativeLock) {
+        if (!nativeClosed && _snapshot.value.stateName == "Connected") NativeMeshCore.nativeRemoveContact(nativeHandle, contactKey)
+    }
+
+    fun resetPath(contactKey: String) = synchronized(nativeLock) {
+        if (!nativeClosed && _snapshot.value.stateName == "Connected") NativeMeshCore.nativeResetPath(nativeHandle, contactKey)
+    }
+
+    fun shareContact(contactKey: String) = synchronized(nativeLock) {
+        if (!nativeClosed && _snapshot.value.stateName == "Connected") NativeMeshCore.nativeShareContact(nativeHandle, contactKey)
+    }
+
+    fun traceRoute(contactKey: String): Boolean = synchronized(nativeLock) {
+        !nativeClosed && _snapshot.value.stateName == "Connected" && NativeMeshCore.nativeTraceRoute(nativeHandle, contactKey)
+    }
+
     private fun startProtocolPump() {
         if (pumpStarted) return
         pumpStarted = true
@@ -210,7 +237,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val contacts = buildList {
             if (contactsJson != null) for (i in 0 until contactsJson.length()) {
                 val item = contactsJson.getJSONObject(i)
-                add(RadioContact(item.optString("key"), item.optString("name"), item.optInt("type"), item.optBoolean("favorite")))
+                add(RadioContact(
+                    item.optString("key"), item.optString("name"), item.optInt("type"), item.optBoolean("favorite"),
+                    item.optInt("pathLen", -1), item.optLong("lastAdvert"), item.optBoolean("hasLocation"),
+                    item.optDouble("lat"), item.optDouble("lon")
+                ))
             }
         }
         val channelsJson = root.optJSONArray("channels")
@@ -231,7 +262,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                         add(RadioMessage(
                             message.optString("who"), message.optString("text"),
                             message.optLong("timestamp"), message.optBoolean("mine"),
-                            message.optInt("status"), message.optInt("hops", -1)
+                            message.optInt("status"), message.optInt("hops", -1), message.optInt("heardByCount")
                         ))
                     }
                 }
