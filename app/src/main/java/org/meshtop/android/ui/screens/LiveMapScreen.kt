@@ -124,8 +124,8 @@ fun LiveMapScreen(vm: RadioViewModel) {
         }.distinctBy { it.packetId to it.points }.takeLast(60)
     }
 
-    MapLibre.getInstance(context)
-    val mapView = remember {
+    val mapView = remember(context) {
+        MapLibre.getInstance(context)
         MapView(context).apply { onCreate(null) }
     }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
@@ -159,7 +159,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
             readyMap.uiSettings.isAttributionEnabled = true
             readyMap.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style ->
                 style.addSource(GeoJsonSource(NODE_SOURCE, FeatureCollection.fromFeatures(emptyArray<Feature>())))
-                style.addSource(GeoJsonSource(PATH_SOURCE, FeatureCollection.fromFeatures(emptyArray())))
+                style.addSource(GeoJsonSource(PATH_SOURCE, FeatureCollection.fromFeatures(emptyArray<Feature>())))
                 style.addLayer(
                     LineLayer("meshtop-packet-lines", PATH_SOURCE).withProperties(
                         lineColor("#39C6A5"),
