@@ -310,6 +310,37 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeMarkRead(JNIEnv *env, job
     s->companion.markRead(fromJString(env, conversationId));
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSetFavorite(JNIEnv *env, jobject, jlong handle, jstring contactKey, jboolean favorite) {
+    auto *s = session(handle);
+    if (s && contactKey) s->companion.setFavorite(fromJString(env, contactKey), favorite == JNI_TRUE);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeRemoveContact(JNIEnv *env, jobject, jlong handle, jstring contactKey) {
+    auto *s = session(handle);
+    if (s && contactKey) s->companion.removeContact(fromJString(env, contactKey));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeResetPath(JNIEnv *env, jobject, jlong handle, jstring contactKey) {
+    auto *s = session(handle);
+    if (s && contactKey) s->companion.resetPath(fromJString(env, contactKey));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeShareContact(JNIEnv *env, jobject, jlong handle, jstring contactKey) {
+    auto *s = session(handle);
+    if (s && contactKey) s->companion.shareContact(fromJString(env, contactKey));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeTraceRoute(JNIEnv *env, jobject, jlong handle, jstring contactKey) {
+    auto *s = session(handle);
+    if (!s || !contactKey) return JNI_FALSE;
+    return s->companion.traceRoute(fromJString(env, contactKey)) ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, jobject, jlong handle) {
     auto *s = session(handle);
