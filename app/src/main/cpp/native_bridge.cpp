@@ -410,7 +410,8 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
     {
         std::lock_guard<std::mutex> lock(s->heardMutex);
         bool firstPacket = true;
-        for (const auto &packet : s->heardPackets) {
+        for (const auto &record : s->heardPackets) {
+            const auto &packet = record.packet;
             if (!firstPacket) o.put(',');
             firstPacket = false;
             o << "{\"receivedAt\":" << record.receivedAt
