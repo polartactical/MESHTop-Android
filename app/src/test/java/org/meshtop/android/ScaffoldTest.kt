@@ -5,9 +5,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScaffoldTest {
-    @Test fun phaseFourVersionIsSet() {
-        assertTrue(BuildConfig.VERSION_NAME.startsWith("0.3.2-phase4"))
-        assertEquals(8, BuildConfig.VERSION_CODE)
+    @Test fun phaseFiveVersionIsSet() {
+        assertTrue(BuildConfig.VERSION_NAME.startsWith("0.3.3-phase5"))
+        assertEquals(9, BuildConfig.VERSION_CODE)
     }
 
     @Test fun buildIdentityIsAvailableForDiagnostics() {
