@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,7 +58,6 @@ private const val MAP_STYLE = "https://tiles.openfreemap.org/styles/fiord"
 private const val NODE_SOURCE = "meshtop-radio-nodes"
 private const val PATH_SOURCE = "meshtop-heard-packet-paths"
 
-private val MapInk = Color(0xFF101619)
 private val MapPanel = Color(0xE6192328)
 private val MapTeal = Color(0xFF39C6A5)
 private val MapMuted = Color(0xFFB0C0C4)
@@ -145,8 +143,12 @@ fun LiveMapScreen(vm: RadioViewModel) {
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) mapView.onStart()
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onResume()
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
+            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
             mapView.onDestroy()
         }
     }
@@ -156,7 +158,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
             map = readyMap
             readyMap.uiSettings.isAttributionEnabled = true
             readyMap.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style ->
-                style.addSource(GeoJsonSource(NODE_SOURCE, FeatureCollection.fromFeatures(emptyArray())))
+                style.addSource(GeoJsonSource(NODE_SOURCE, FeatureCollection.fromFeatures(emptyArray<Feature>())))
                 style.addSource(GeoJsonSource(PATH_SOURCE, FeatureCollection.fromFeatures(emptyArray())))
                 style.addLayer(
                     LineLayer("meshtop-packet-lines", PATH_SOURCE).withProperties(
