@@ -1,3 +1,5 @@
+val gitCommit = providers.environmentVariable("GIT_COMMIT").orElse("unknown").get()
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -13,8 +15,9 @@ android {
         applicationId = "org.meshtop.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.3.1-persistent-history"
+        versionCode = 8
+        versionName = "0.3.2-phase4"
+        buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {
             cmake { cppFlags += listOf("-std=c++17", "-fexceptions", "-frtti") }
