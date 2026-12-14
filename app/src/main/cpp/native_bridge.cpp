@@ -73,7 +73,9 @@ struct NativeSession {
             std::lock_guard<std::mutex> lock(heardMutex);
             const auto receivedAt = std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
-            heardPackets.push_back({packet, receivedAt});
+            st::HeardPkt safePacket = packet;
+            safePacket.text.clear();
+            heardPackets.push_back({std::move(safePacket), receivedAt});
             while (heardPackets.size() > 80) heardPackets.pop_front();
         };
     }
