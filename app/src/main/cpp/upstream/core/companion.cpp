@@ -242,7 +242,7 @@ void Companion::tick() {
   for (auto &c : convs)
     for (auto &m : c.msgs)
       if (m.mine && m.status == MS_SENT && !c.isChannel && m.ackDeadline && t > m.ackDeadline) {
-        m.status = MS_FAILED;  // no delivery receipt
+        m.status = MS_UNCONFIRMED;  // transmitted, but no delivery receipt arrived
         if (onChange) onChange();
       }
   if (trace.waiting && t > trace.deadline) {  // the trace never made it back
