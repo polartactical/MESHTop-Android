@@ -107,14 +107,11 @@ fun LiveMapScreen(vm: RadioViewModel) {
 
     // A path is drawn only when every hop prefix resolves to exactly one geolocated contact.
     // Ambiguous or incomplete paths are intentionally omitted rather than guessed.
-    val paths = remember(snapshot.heardPackets, snapshot.contacts) {
+    val paths = remember(snapshot.heardPackets, nodes) {
         snapshot.heardPackets.mapNotNull { packet ->
             if (!packet.flood || packet.hops.size < 2) return@mapNotNull null
             val resolved = packet.hops.map { hop ->
-                snapshot.contacts.filter {
-                    it.hasLocation && validCoordinate(it.latitude, it.longitude) &&
-                        it.key.startsWith(hop, ignoreCase = true)
-                }
+                nodes.filter { it.key.startsWith(hop, ignoreCase = true) }
             }
             if (resolved.any { it.size != 1 }) return@mapNotNull null
             MapPacketPath(
