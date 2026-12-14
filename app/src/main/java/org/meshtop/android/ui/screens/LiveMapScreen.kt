@@ -1,0 +1,289 @@
+package org.meshtop.android.ui.screens
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraPosition
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
+import org.maplibre.android.maps.MapView
+import org.maplibre.android.maps.MapLibreMap
+import org.maplibre.android.maps.Style
+import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.LineLayer
+import org.maplibre.android.style.layers.PropertyFactory.circleColor
+import org.maplibre.android.style.layers.PropertyFactory.circleRadius
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
+import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
+import org.maplibre.android.style.layers.PropertyFactory.lineColor
+import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
+import org.maplibre.android.style.layers.PropertyFactory.lineWidth
+import org.maplibre.android.style.layers.PropertyFactory.textColor
+import org.maplibre.android.style.layers.PropertyFactory.textField
+import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
+import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
+import org.maplibre.android.style.layers.PropertyFactory.textSize
+import org.maplibre.android.style.layers.SymbolLayer
+import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.geojson.Feature
+import org.maplibre.geojson.FeatureCollection
+import org.maplibre.geojson.LineString
+import org.maplibre.geojson.Point
+
+private const val MAP_STYLE = "https://tiles.openfreemap.org/styles/fiord"
+private const val NODE_SOURCE = "meshtop-radio-nodes"
+private const val PATH_SOURCE = "meshtop-heard-packet-paths"
+
+private val MapInk = Color(0xFF101619)
+private val MapPanel = Color(0xE6192328)
+private val MapTeal = Color(0xFF39C6A5)
+private val MapMuted = Color(0xFFB0C0C4)
+
+private data class MapNode(
+    val key: String,
+    val name: String,
+    val latitude: Double,
+    val longitude: Double,
+    val type: Int
+)
+
+private data class MapPacketPath(
+    val packetId: Long,
+    val points: List<LatLng>
+)
+
+@Composable
+fun LiveMapScreen(vm: RadioViewModel) {
+    val snapshot by vm.snapshot.collectAsState()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val nodes = remember(snapshot.contacts, snapshot.heardPackets) {
+        val byKey = linkedMapOf<String, MapNode>()
+        snapshot.contacts.forEach { contact ->
+            if (contact.hasLocation && validCoordinate(contact.latitude, contact.longitude)) {
+                byKey[contact.key.lowercase()] = MapNode(
+                    contact.key, contact.name.ifBlank { contact.key.take(8) },
+                    contact.latitude, contact.longitude, contact.type
+                )
+            }
+        }
+        snapshot.heardPackets.forEach { packet ->
+            if (packet.type == 0x04 && packet.hasLocation &&
+                packet.key.isNotBlank() && validCoordinate(packet.latitude, packet.longitude)
+            ) {
+                byKey.putIfAbsent(
+                    packet.key.lowercase(),
+                    MapNode(packet.key, packet.name.ifBlank { packet.key.take(8) },
+                        packet.latitude, packet.longitude, packet.role)
+                )
+            }
+        }
+        byKey.values.toList()
+    }
+
+    // A path is drawn only when every hop prefix resolves to exactly one geolocated contact.
+    // Ambiguous or incomplete paths are intentionally omitted rather than guessed.
+    val paths = remember(snapshot.heardPackets, snapshot.contacts) {
+        snapshot.heardPackets.mapNotNull { packet ->
+            if (!packet.flood || packet.hops.size < 2) return@mapNotNull null
+            val resolved = packet.hops.map { hop ->
+                snapshot.contacts.filter {
+                    it.hasLocation && validCoordinate(it.latitude, it.longitude) &&
+                        it.key.startsWith(hop, ignoreCase = true)
+                }
+            }
+            if (resolved.any { it.size != 1 }) return@mapNotNull null
+            MapPacketPath(
+                packet.id,
+                resolved.map { matches -> LatLng(matches.single().latitude, matches.single().longitude) }
+            )
+        }.distinctBy { it.packetId }.takeLast(60)
+    }
+
+    MapLibre.getInstance(context)
+    val mapView = remember {
+        MapView(context).apply { onCreate(null) }
+    }
+    var map by remember { mutableStateOf<MapLibreMap?>(null) }
+    var styleReady by remember { mutableStateOf(false) }
+    var framedSignature by remember { mutableStateOf("") }
+
+    DisposableEffect(lifecycleOwner, mapView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> mapView.onStart()
+                Lifecycle.Event.ON_RESUME -> mapView.onResume()
+                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
+                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            mapView.onDestroy()
+        }
+    }
+
+    LaunchedEffect(mapView) {
+        mapView.getMapAsync { readyMap ->
+            map = readyMap
+            readyMap.uiSettings.isAttributionEnabled = true
+            readyMap.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style ->
+                style.addSource(GeoJsonSource(NODE_SOURCE, FeatureCollection.fromFeatures(emptyArray())))
+                style.addSource(GeoJsonSource(PATH_SOURCE, FeatureCollection.fromFeatures(emptyArray())))
+                style.addLayer(
+                    LineLayer("meshtop-packet-lines", PATH_SOURCE).withProperties(
+                        lineColor("#39C6A5"),
+                        lineWidth(2.5f),
+                        lineOpacity(0.72f)
+                    )
+                )
+                style.addLayer(
+                    CircleLayer("meshtop-node-points", NODE_SOURCE).withProperties(
+                        circleRadius(6f),
+                        circleColor("#39C6A5"),
+                        circleStrokeColor("#101619"),
+                        circleStrokeWidth(1.8f)
+                    )
+                )
+                style.addLayer(
+                    SymbolLayer("meshtop-node-labels", NODE_SOURCE).withProperties(
+                        textField("{name}"),
+                        textSize(10f),
+                        textColor("#F2F6F7"),
+                        textHaloColor("#101619"),
+                        textHaloWidth(1.2f)
+                    )
+                )
+                styleReady = true
+            }
+        }
+    }
+
+    val nodeSignature = remember(nodes) {
+        nodes.joinToString("|") { "${it.key}:${it.latitude}:${it.longitude}" }
+    }
+
+    LaunchedEffect(map, styleReady, nodes, paths) {
+        if (!styleReady) return@LaunchedEffect
+        val currentStyle = map?.style ?: return@LaunchedEffect
+        val nodeFeatures = nodes.map { node ->
+            Feature.fromGeometry(Point.fromLngLat(node.longitude, node.latitude)).apply {
+                addStringProperty("name", node.name)
+                addNumberProperty("type", node.type)
+            }
+        }
+        currentStyle.getSourceAs<GeoJsonSource>(NODE_SOURCE)
+            ?.setGeoJson(FeatureCollection.fromFeatures(nodeFeatures))
+        val pathFeatures = paths.map { path ->
+            Feature.fromGeometry(
+                LineString.fromLngLats(path.points.map { Point.fromLngLat(it.longitude, it.latitude) })
+            ).apply { addNumberProperty("packet_id", path.packetId) }
+        }
+        currentStyle.getSourceAs<GeoJsonSource>(PATH_SOURCE)
+            ?.setGeoJson(FeatureCollection.fromFeatures(pathFeatures))
+
+        if (nodes.isNotEmpty() && nodeSignature != framedSignature) {
+            val boundsBuilder = LatLngBounds.Builder()
+            nodes.forEach { boundsBuilder.include(LatLng(it.latitude, it.longitude)) }
+            if (nodes.size == 1) {
+                val only = nodes.single()
+                map?.animateCamera(
+                    CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder()
+                            .target(LatLng(only.latitude, only.longitude))
+                            .zoom(8.5)
+                            .build()
+                    )
+                )
+            } else {
+                map?.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 72))
+            }
+            framedSignature = nodeSignature
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+
+        Surface(
+            color = MapPanel,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                Text("LIVE RADIO MAP", color = MapTeal, fontSize = 11.sp)
+                Text(
+                    "${nodes.size} located nodes  ·  ${paths.size} resolved packet paths",
+                    color = Color.White,
+                    fontSize = 12.sp
+                )
+                Text(
+                    if (snapshot.stateName == "Connected") "RADIO CONNECTED" else "RADIO DISCONNECTED",
+                    color = MapMuted,
+                    fontSize = 9.sp
+                )
+            }
+        }
+
+        if (nodes.isEmpty()) {
+            Surface(
+                color = MapPanel,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.align(Alignment.Center).padding(24.dp)
+            ) {
+                Text(
+                    "No node coordinates received yet. The map will populate as the connected radio reports geolocated contacts or hears adverts containing location data.",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        } else if (paths.isEmpty()) {
+            Surface(
+                color = MapPanel,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp)
+            ) {
+                Text(
+                    "No packet paths can be resolved from the currently heard traffic and contact locations.",
+                    color = MapMuted,
+                    fontSize = 10.sp,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
+        }
+    }
+}
+
+private fun validCoordinate(latitude: Double, longitude: Double): Boolean =
+    latitude.isFinite() && longitude.isFinite() &&
+        latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
+        !(latitude == 0.0 && longitude == 0.0)
