@@ -14,6 +14,11 @@ object NativeMeshCore {
     external fun nativeSendText(handle: Long, conversationId: String, message: String): Boolean
     external fun nativeOpenDm(handle: Long, contactKey: String): String
     external fun nativeMarkRead(handle: Long, conversationId: String)
+    external fun nativeSetFavorite(handle: Long, contactKey: String, favorite: Boolean)
+    external fun nativeRemoveContact(handle: Long, contactKey: String)
+    external fun nativeResetPath(handle: Long, contactKey: String)
+    external fun nativeShareContact(handle: Long, contactKey: String)
+    external fun nativeTraceRoute(handle: Long, contactKey: String): Boolean
     external fun nativeSnapshot(handle: Long): String
     external fun nativeDrainEvents(handle: Long): String
 }
