@@ -228,6 +228,15 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeOnFrame(JNIEnv *env, jobj
         event << "RX " << responseName(frame[0]) << " (0x" << std::hex << std::uppercase
               << static_cast<unsigned>(frame[0]) << std::dec << ", " << n << " B)";
         s->recordEvent(event.str());
+        if (frame[0] == 0x82 && frame.size() >= 5) {
+            const uint32_t ack = static_cast<uint32_t>(frame[1]) |
+                (static_cast<uint32_t>(frame[2]) << 8) |
+                (static_cast<uint32_t>(frame[3]) << 16) |
+                (static_cast<uint32_t>(frame[4]) << 24);
+            std::ostringstream ackEvent;
+            ackEvent << "DELIVERY_ACK received; token=0x" << std::hex << std::uppercase << ack;
+            s->recordEvent(ackEvent.str());
+        }
         s->companion.frame(frame.data(), frame.size());
         if (s->companion.state != before) {
             s->recordEvent("STATE " + std::string(st::radioStateName(before)) + " -> " +
@@ -320,7 +329,11 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
         o << "{\"key\":" << jsonQuote(v.key.str())
           << ",\"name\":" << jsonQuote(v.name.str())
           << ",\"type\":" << static_cast<int>(v.type)
-          << ",\"favorite\":" << (v.fav() ? "true" : "false") << '}';
+          << ",\"favorite\":" << (v.fav() ? "true" : "false")
+          << ",\"pathLen\":" << v.pathLen
+          << ",\"lastAdvert\":" << v.lastAdvert
+          << ",\"hasLocation\":" << (v.hasLoc ? "true" : "false")
+          << ",\"lat\":" << v.lat << ",\"lon\":" << v.lon << '}';
     }
     o << "],\"channels\":[";
     for (size_t i = 0; i < c.channels.size(); ++i) {
@@ -344,7 +357,8 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
               << ",\"timestamp\":" << m.ts
               << ",\"mine\":" << (m.mine ? "true" : "false")
               << ",\"status\":" << static_cast<int>(m.status)
-              << ",\"hops\":" << m.hops << '}';
+              << ",\"hops\":" << m.hops
+              << ",\"heardByCount\":" << m.heard.size() << '}';
         }
         o << "]}";
     }
