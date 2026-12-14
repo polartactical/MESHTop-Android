@@ -33,6 +33,8 @@ import org.meshtop.android.ble.NearbyRadio
 import org.meshtop.android.ui.screens.RadioViewModel
 import org.meshtop.android.ui.screens.RadioConversation
 import org.meshtop.android.ui.screens.RadioMessage
+import org.meshtop.android.ui.screens.RadioContact
+import org.meshtop.android.BuildConfig
 import java.text.DateFormat
 import java.util.Date
 
@@ -142,6 +144,8 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
     val diagnosticReport = remember(ble, radio, transport, handshakeStatus, parseError, rawSnapshot, protocolEvents) {
         buildString {
             appendLine("MESHTop Android diagnostics")
+            appendLine("App version: ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})")
+            appendLine("Build type: ${BuildConfig.BUILD_TYPE}; Git commit: ${BuildConfig.GIT_COMMIT}")
             appendLine("Transport: $transport")
             appendLine("Device: ${ble.deviceName} (${ble.deviceAddress})")
             appendLine("Bond: ${ble.bondState}; GATT: ${ble.connectionState}; status: ${ble.lastGattStatus}; MTU: ${ble.mtu}")
@@ -173,6 +177,12 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
             clipboard.setPrimaryClip(ClipData.newPlainText("MESHTop diagnostics", diagnosticReport))
             Toast.makeText(context, "Diagnostics copied", Toast.LENGTH_SHORT).show()
         }) { Text("Copy diagnostic report") }
+        DiagnosticCard("APPLICATION BUILD", listOf(
+            "MESHTop version" to BuildConfig.VERSION_NAME,
+            "Version code" to BuildConfig.VERSION_CODE.toString(),
+            "Build type" to BuildConfig.BUILD_TYPE,
+            "Git commit" to BuildConfig.GIT_COMMIT
+        ))
         DiagnosticCard("CONNECTION", listOf(
             "Transport" to transport,
             "Device" to ble.deviceName,
@@ -262,7 +272,20 @@ private fun RadioScreen(vm: RadioViewModel) {
     val transport by vm.transportState.collectAsState()
     val snapshot by vm.snapshot.collectAsState()
     var selectedConversationId by remember { mutableStateOf<String?>(null) }
+    var selectedRepeaterKey by remember { mutableStateOf<String?>(null) }
     val selectedConversation = snapshot.conversations.firstOrNull { it.id == selectedConversationId }
+    val selectedRepeater = snapshot.contacts.firstOrNull { it.key == selectedRepeaterKey }
+
+    if (selectedRepeater != null) {
+        RepeaterScreen(
+            contact = selectedRepeater,
+            connected = snapshot.stateName == "Connected",
+            vm = vm,
+            onBack = { selectedRepeaterKey = null }
+        )
+        return
+    }
+    if (selectedRepeaterKey != null && selectedRepeater == null) selectedRepeaterKey = null
 
     if (selectedConversation != null) {
         ConversationScreen(
@@ -335,20 +358,25 @@ private fun RadioScreen(vm: RadioViewModel) {
                 item { SectionLabel("CONTACTS · ${snapshot.contacts.size}") }
                 items(snapshot.contacts, key = { it.key }) { contact ->
                     val canChat = contact.type == 1 && snapshot.stateName == "Connected"
+                    val isRepeater = contact.type == 2
                     Surface(
-                        color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth().clickable(enabled = canChat) {
-                            val id = vm.openDirectMessage(contact.key)
-                            if (id.isNotBlank()) selectedConversationId = id
+                        color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth().clickable(enabled = snapshot.stateName == "Connected" && (canChat || isRepeater)) {
+                            if (isRepeater) selectedRepeaterKey = contact.key
+                            else {
+                                val id = vm.openDirectMessage(contact.key)
+                                if (id.isNotBlank()) selectedConversationId = id
+                            }
                         }
                     ) {
                         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.Person, null, tint = if (canChat) Teal else Muted)
+                            Icon(if (isRepeater) Icons.Default.Router else Icons.Default.Person, null, tint = if (canChat || isRepeater) Teal else Muted)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(contact.name.ifBlank { contact.key.take(12) }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                                 Text("${contact.key.take(16)} · type ${contact.type}${if (contact.favorite) " · favourite" else ""}", color = Muted, fontSize = 10.sp)
                             }
                             if (canChat) Icon(Icons.Default.Chat, null, tint = Teal)
+                            else if (isRepeater) Icon(Icons.Default.ChevronRight, null, tint = Teal)
                         }
                     }
                 }
@@ -359,6 +387,72 @@ private fun RadioScreen(vm: RadioViewModel) {
             }
         }
         Text("Pairing is handled by Android's system Bluetooth UI. If prompted, enter the radio's BLE PIN (MeshCore default: 123456 unless changed).", color = Muted, fontSize = 10.sp)
+    }
+}
+
+@Composable
+private fun RepeaterScreen(
+    contact: RadioContact,
+    connected: Boolean,
+    vm: RadioViewModel,
+    onBack: () -> Unit
+) {
+    var confirmRemove by remember(contact.key) { mutableStateOf(false) }
+    var traceMessage by remember(contact.key) { mutableStateOf("") }
+    val lastAdvert = remember(contact.lastAdvert) {
+        if (contact.lastAdvert > 0) DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(contact.lastAdvert))
+        else "Not reported"
+    }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Teal) }
+            Column(Modifier.weight(1f)) {
+                Text(contact.name.ifBlank { "Repeater" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text("REPEATER CONTACT", color = Teal, fontSize = 9.sp, letterSpacing = 1.sp)
+            }
+            Icon(Icons.Default.Router, null, tint = Teal, modifier = Modifier.size(26.dp))
+        }
+        DiagnosticCard("REPEATER DETAILS", listOf(
+            "Public key" to contact.key,
+            "Known route" to if (contact.pathLen < 0) "No saved route" else "${contact.pathLen} hop(s)",
+            "Last advertisement" to lastAdvert,
+            "Location" to if (contact.hasLocation) "${contact.latitude}, ${contact.longitude}" else "Not reported"
+        ))
+        Text("CONTACT MANAGEMENT", color = Teal, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(enabled = connected, onClick = { vm.setFavorite(contact.key, !contact.favorite) }, modifier = Modifier.weight(1f)) {
+                Icon(if (contact.favorite) Icons.Default.Star else Icons.Default.StarBorder, null)
+                Spacer(Modifier.width(5.dp))
+                Text(if (contact.favorite) "Unfavorite" else "Favorite")
+            }
+            OutlinedButton(enabled = connected, onClick = { vm.shareContact(contact.key) }, modifier = Modifier.weight(1f)) {
+                Icon(Icons.Default.Share, null); Spacer(Modifier.width(5.dp)); Text("Share")
+            }
+        }
+        OutlinedButton(enabled = connected, onClick = { vm.resetPath(contact.key) }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Route, null); Spacer(Modifier.width(7.dp)); Text("Forget saved route")
+        }
+        Button(enabled = connected, onClick = {
+            traceMessage = if (vm.traceRoute(contact.key)) "Route trace requested. Check STATUS for protocol activity." else "Could not start route trace."
+        }, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Timeline, null); Spacer(Modifier.width(7.dp)); Text("Trace route")
+        }
+        if (traceMessage.isNotBlank()) Text(traceMessage, color = Muted, fontSize = 11.sp)
+        OutlinedButton(enabled = connected, onClick = { confirmRemove = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Amber)) {
+            Icon(Icons.Default.DeleteOutline, null); Spacer(Modifier.width(7.dp)); Text("Remove repeater from contacts")
+        }
+        Text("These actions update the connected radio's contact list. Route tracing is a diagnostic request and may not receive a reply if the repeater is offline or out of range.", color = Muted, fontSize = 10.sp)
+    }
+    if (confirmRemove) {
+        AlertDialog(
+            onDismissRequest = { confirmRemove = false },
+            title = { Text("Remove repeater?") },
+            text = { Text("Remove ${contact.name.ifBlank { contact.key.take(12) }} from this radio's contacts?") },
+            confirmButton = {
+                TextButton(onClick = { confirmRemove = false; vm.removeContact(contact.key); onBack() }) { Text("Remove", color = Amber) }
+            },
+            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } }
+        )
     }
 }
 
@@ -395,7 +489,7 @@ private fun ConversationScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 6.dp)
             ) {
-                items(conversation.messages) { message -> MessageBubble(message) }
+                items(conversation.messages) { message -> MessageBubble(message, conversation.isChannel) }
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -417,12 +511,19 @@ private fun ConversationScreen(
                 Icon(Icons.Default.Send, "Send message", tint = if (connected && draft.isNotBlank()) Teal else Muted)
             }
         }
+        Text(
+            if (conversation.isChannel)
+                "Channel messages do not provide per-recipient delivery receipts. If this radio hears repeaters forwarding your message, that relay evidence is shown on the message."
+            else
+                "Direct-message delivery is confirmed only when the recipient radio returns a delivery receipt.",
+            color = Muted, fontSize = 9.sp
+        )
         Text("MeshCore companion messages are limited to 150 UTF-8 bytes. Longer text is safely clipped by the protocol client.", color = Muted, fontSize = 9.sp)
     }
 }
 
 @Composable
-private fun MessageBubble(message: RadioMessage) {
+private fun MessageBubble(message: RadioMessage, isChannel: Boolean) {
     val time = remember(message.timestamp) {
         if (message.timestamp > 0) DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp)) else ""
     }
@@ -431,6 +532,7 @@ private fun MessageBubble(message: RadioMessage) {
         2 -> "Sent"
         3 -> "Delivered"
         4 -> "Failed"
+        5 -> "No delivery receipt"
         else -> if (message.mine) "Sent" else ""
     }
     Row(
@@ -447,7 +549,11 @@ private fun MessageBubble(message: RadioMessage) {
                 Text(message.text, color = Color.White, fontSize = 14.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(time, color = Muted, fontSize = 9.sp)
-                    if (status.isNotBlank()) Text(status, color = if (message.status == 4) Amber else Teal, fontSize = 9.sp)
+                    if (message.mine && isChannel && message.heardByCount > 0) {
+                        Text("Relayed by ${message.heardByCount} repeater(s)", color = Teal, fontSize = 9.sp)
+                    } else if (status.isNotBlank()) {
+                        Text(status, color = if (message.status == 4 || message.status == 5) Amber else Teal, fontSize = 9.sp)
+                    }
                     if (message.hops >= 0 && !message.mine) Text("${message.hops} hops", color = Muted, fontSize = 9.sp)
                 }
             }
