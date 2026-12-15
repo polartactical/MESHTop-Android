@@ -6,7 +6,11 @@ import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
+import android.text.TextPaint
+import android.text.TextUtils
+import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,12 +18,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,6 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -35,7 +45,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -125,6 +138,15 @@ fun LiveMapScreen(vm: RadioViewModel) {
     var showRooms by rememberSaveable { mutableStateOf(true) }
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var selectedKey by remember { mutableStateOf<String?>(null) }
+    val mapPrefs = remember(context) {
+        context.getSharedPreferences("meshtop_map_options", Context.MODE_PRIVATE)
+    }
+    var showNames by remember(mapPrefs) {
+        mutableStateOf(mapPrefs.getBoolean("show_node_names", false))
+    }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    // Keep an explicit search focus through subsequent live adverts until Fit visible is tapped.
+    var searchFocused by remember { mutableStateOf(false) }
 
     val nodes = remember(snapshot.contacts, snapshot.heardPackets, favoriteOverrides) {
         val contactsByKey = snapshot.contacts.associateBy { it.key.lowercase() }
@@ -349,44 +371,30 @@ fun LiveMapScreen(vm: RadioViewModel) {
             ?.setGeoJson(FeatureCollection.fromFeatures(pathFeatures))
     }
 
-    // Filtering and starring must not move the user's camera. Fit only when
-    // the full set of located nodes (or their coordinates) has actually changed.
+    // Filter changes, labels and favorites do not move the camera. Once a search
+    // result has been focused, new geometry will not pull the camera away either.
     LaunchedEffect(map, styleReady, nodeSignature) {
-        if (!styleReady || map == null) return@LaunchedEffect
-        if (nodes.isEmpty()) framedSignature = ""
-        if (nodes.isNotEmpty() && nodeSignature != framedSignature) {
-            val boundsBuilder = LatLngBounds.Builder()
-            nodes.forEach { boundsBuilder.include(LatLng(it.latitude, it.longitude)) }
-            if (nodes.size == 1) {
-                val only = nodes.single()
-                map?.animateCamera(
-                    CameraUpdateFactory.newCameraPosition(
-                        CameraPosition.Builder()
-                            .target(LatLng(only.latitude, only.longitude))
-                            .zoom(8.5)
-                            .build()
-                    )
-                )
-            } else {
-                // Leave space for both map overlays when the view has been laid out.
-                val density = context.resources.displayMetrics.density
-                val bounds = boundsBuilder.build()
-                val update = if (mapView.width > 0 && mapView.height > 0) {
-                    val side = (28 * density).toInt().coerceAtMost(mapView.width / 4)
-                    val top = (110 * density).toInt().coerceAtMost(mapView.height / 3)
-                    val bottom = (150 * density).toInt().coerceAtMost(mapView.height / 3)
-                    CameraUpdateFactory.newLatLngBounds(bounds, side, top, side, bottom)
-                } else {
-                    CameraUpdateFactory.newLatLngBounds(bounds, 72)
-                }
-                map?.animateCamera(update)
-            }
+        val activeMap = map ?: return@LaunchedEffect
+        if (!styleReady) return@LaunchedEffect
+        if (nodes.isEmpty()) {
+            framedSignature = ""
+            searchFocused = false
+        } else if (!searchFocused && nodeSignature != framedSignature) {
+            fitMapNodes(activeMap, mapView, nodes)
             framedSignature = nodeSignature
         }
     }
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+
+        if (showNames && styleReady && map != null) {
+            // A non-interactive overlay: the original native icons remain untouched and
+            // all marker taps/pan/zoom gestures still go to MapLibre.
+            map?.let { activeMap ->
+                MapNodeNameOverlay(activeMap, visibleNodes, modifier = Modifier.fillMaxSize())
+            }
+        }
 
         Surface(
             color = MapPanel,
@@ -405,6 +413,28 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     color = MapMuted,
                     fontSize = 9.sp
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(
+                        enabled = styleReady && nodes.isNotEmpty(),
+                        onClick = { searchOpen = true }
+                    ) { Text("Search", color = if (styleReady && nodes.isNotEmpty()) MapTeal else MapMuted, fontSize = 12.sp) }
+                    TextButton(onClick = {
+                        showNames = !showNames
+                        mapPrefs.edit().putBoolean("show_node_names", showNames).apply()
+                    }) {
+                        Text(if (showNames) "Labels: on" else "Labels: off", color = MapTeal, fontSize = 12.sp)
+                    }
+                    TextButton(
+                        enabled = styleReady && visibleNodes.isNotEmpty(),
+                        onClick = {
+                            map?.let { activeMap ->
+                                fitMapNodes(activeMap, mapView, visibleNodes)
+                                searchFocused = false
+                                framedSignature = nodeSignature
+                            }
+                        }
+                    ) { Text("Fit visible", color = if (styleReady && visibleNodes.isNotEmpty()) MapTeal else MapMuted, fontSize = 12.sp) }
+                }
                 Text(
                     if (showDiagnostics) "Hide diagnostics ▲" else "Show diagnostics ▼",
                     color = MapTeal, fontSize = 11.sp,
@@ -479,6 +509,27 @@ fun LiveMapScreen(vm: RadioViewModel) {
         }
     }
 
+    if (searchOpen) {
+        NodeSearchDialog(
+            nodes = visibleNodes,
+            locatedCount = nodes.size,
+            onDismiss = { searchOpen = false },
+            onSelect = { node ->
+                searchOpen = false
+                map?.let { activeMap ->
+                    searchFocused = true
+                    framedSignature = nodeSignature
+                    activeMap.animateCamera(
+                        CameraUpdateFactory.newLatLngZoom(
+                            LatLng(node.latitude, node.longitude),
+                            maxOf(13.0, activeMap.cameraPosition.zoom)
+                        )
+                    )
+                }
+            }
+        )
+    }
+
     LaunchedEffect(nodes, selectedKey) {
         if (selectedKey != null && nodes.none { it.key == selectedKey }) selectedKey = null
     }
@@ -512,6 +563,207 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 TextButton(onClick = { selectedKey = null }) { Text("Close", color = MapMuted) }
             }
         )
+    }
+}
+
+private fun fitMapNodes(map: MapLibreMap, mapView: MapView, nodes: List<MapNode>) {
+    if (nodes.isEmpty()) return
+    val locations = nodes.map { LatLng(it.latitude, it.longitude) }.distinct()
+    if (locations.size == 1) {
+        map.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(locations.single())
+                    .zoom(8.5)
+                    .build()
+            )
+        )
+        return
+    }
+    val bounds = LatLngBounds.Builder().apply {
+        locations.forEach { include(it) }
+    }.build()
+    val density = mapView.resources.displayMetrics.density
+    val update = if (mapView.width > 0 && mapView.height > 0) {
+        val side = (28 * density).toInt().coerceAtMost(mapView.width / 4)
+        val top = (155 * density).toInt().coerceAtMost(mapView.height / 3)
+        val bottom = (150 * density).toInt().coerceAtMost(mapView.height / 3)
+        CameraUpdateFactory.newLatLngBounds(bounds, side, top, side, bottom)
+    } else {
+        CameraUpdateFactory.newLatLngBounds(bounds, 72)
+    }
+    map.animateCamera(update)
+}
+
+@Composable
+private fun NodeSearchDialog(
+    nodes: List<MapNode>,
+    locatedCount: Int,
+    onDismiss: () -> Unit,
+    onSelect: (MapNode) -> Unit
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val results = remember(nodes, query) {
+        val term = query.trim()
+        nodes.filter { node ->
+            node.name.contains(term, ignoreCase = true) || node.key.contains(term, ignoreCase = true)
+        }.sortedWith(compareBy<MapNode> { node ->
+            when {
+                node.name.equals(term, ignoreCase = true) || node.key.equals(term, ignoreCase = true) -> 0
+                node.name.startsWith(term, ignoreCase = true) || node.key.startsWith(term, ignoreCase = true) -> 1
+                else -> 2
+            }
+        }.thenByDescending { it.favorite }.thenBy { it.name.lowercase() }.thenBy { it.key })
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF192328),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = { Text("Find a map node") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    label = { Text("Name or public key") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = MapTeal,
+                        focusedBorderColor = MapTeal,
+                        unfocusedBorderColor = MapMuted,
+                        focusedLabelColor = MapTeal,
+                        unfocusedLabelColor = MapMuted
+                    )
+                )
+                Text(
+                    "${results.size} matches · ${nodes.size} visible of $locatedCount located",
+                    color = MapMuted, fontSize = 11.sp
+                )
+                if (results.isEmpty()) {
+                    Text(
+                        if (nodes.isEmpty()) "No located nodes match the current map filters."
+                        else "No matching visible nodes. Check the name, public key or category filters.",
+                        color = MapMuted,
+                        fontSize = 12.sp
+                    )
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 280.dp)) {
+                        items(results, key = { it.key }) { node ->
+                            Column(
+                                Modifier.fillMaxWidth()
+                                    .clickable { onSelect(node) }
+                                    .padding(vertical = 9.dp, horizontal = 4.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(node.name, color = Color.White, fontSize = 14.sp,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "${node.role.title}${if (node.favorite) " · ★" else ""} · ${node.key.take(12)}",
+                                    color = MapMuted, fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = MapTeal) }
+        }
+    )
+}
+
+@Composable
+private fun MapNodeNameOverlay(
+    map: MapLibreMap,
+    nodes: List<MapNode>,
+    modifier: Modifier = Modifier
+) {
+    // Read this state in the draw phase, not composition: camera gestures only
+    // invalidate the label canvas, and do not reconstruct the native annotations.
+    val cameraRevision = remember(map) { mutableIntStateOf(0) }
+    DisposableEffect(map) {
+        val moveListener = MapLibreMap.OnCameraMoveListener { cameraRevision.intValue++ }
+        val idleListener = MapLibreMap.OnCameraIdleListener { cameraRevision.intValue++ }
+        map.addOnCameraMoveListener(moveListener)
+        map.addOnCameraIdleListener(idleListener)
+        onDispose {
+            map.removeOnCameraMoveListener(moveListener)
+            map.removeOnCameraIdleListener(idleListener)
+        }
+    }
+
+    val orderedNodes = remember(nodes) {
+        nodes.sortedWith(compareByDescending<MapNode> { it.favorite }
+            .thenBy { it.name.lowercase() }.thenBy { it.key })
+    }
+    val textPaint = remember { TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        color = AndroidColor.WHITE
+    } }
+    val backgroundPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = AndroidColor.argb(225, 25, 35, 40)
+    } }
+
+    ComposeCanvas(modifier) {
+        // Explicit snapshot read to invalidate drawing after a camera move.
+        cameraRevision.intValue
+        if (size.width <= 0f || size.height <= 0f) return@ComposeCanvas
+        val projection = map.projection
+        val positions = orderedNodes.mapNotNull { node ->
+            val point = projection.toScreenLocation(LatLng(node.latitude, node.longitude))
+            if (point.x.isFinite() && point.y.isFinite() &&
+                point.x in 0f..size.width && point.y in 0f..size.height
+            ) node to point else null
+        }
+
+        textPaint.textSize = 11.sp.toPx()
+        val metrics = textPaint.fontMetrics
+        val horizontalPadding = 5.dp.toPx()
+        val verticalPadding = 3.dp.toPx()
+        val labelHeight = metrics.descent - metrics.ascent + 2 * verticalPadding
+        val gap = 23.dp.toPx()
+        val markerHalfWidth = 20.dp.toPx()
+        val markerHeight = 44.dp.toPx()
+        val labelSeparation = 2.dp.toPx()
+        val corner = 4.dp.toPx()
+        val screen = RectF(0f, 0f, size.width, size.height)
+        // Reserve the footprint of every visible pin before placing any labels.
+        // Labels yield to pins and to previously placed labels; favorites get priority.
+        val reserved = positions.map { (_, point) ->
+            RectF(point.x - markerHalfWidth, point.y - markerHeight,
+                point.x + markerHalfWidth, point.y + 5.dp.toPx())
+        }
+        val placed = mutableListOf<RectF>()
+        val maxTextWidth = minOf(155.dp.toPx(), size.width * 0.5f)
+
+        drawIntoCanvas { canvas ->
+            positions.forEach { (node, point) ->
+                val label = TextUtils.ellipsize(
+                    node.name.replace('\n', ' ').replace('\r', ' '),
+                    textPaint, maxTextWidth, TextUtils.TruncateAt.END
+                ).toString()
+                if (label.isBlank()) return@forEach
+                val labelWidth = textPaint.measureText(label) + 2 * horizontalPadding
+                val top = point.y - 19.dp.toPx() - labelHeight / 2
+                val right = RectF(point.x + gap, top, point.x + gap + labelWidth, top + labelHeight)
+                val left = RectF(point.x - gap - labelWidth, top, point.x - gap, top + labelHeight)
+                val rect = listOf(right, left).firstOrNull { candidate ->
+                    screen.contains(candidate) &&
+                        reserved.none { RectF.intersects(it, candidate) } &&
+                        placed.none { RectF.intersects(it, candidate) }
+                } ?: return@forEach
+
+                canvas.nativeCanvas.drawRoundRect(rect, corner, corner, backgroundPaint)
+                canvas.nativeCanvas.drawText(label, rect.left + horizontalPadding,
+                    rect.top + verticalPadding - metrics.ascent, textPaint)
+                placed.add(RectF(rect).apply { inset(-labelSeparation, -labelSeparation) })
+            }
+        }
     }
 }
 
