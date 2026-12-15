@@ -16,7 +16,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -176,19 +175,11 @@ fun LiveMapScreen(vm: RadioViewModel) {
         }
     }
 
-    val latestNodes by rememberUpdatedState(nodes)
-
     LaunchedEffect(mapView) {
         mapView.getMapAsync { readyMap ->
             map = readyMap
             readyMap.uiSettings.isAttributionEnabled = true
             readyMap.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style ->
-                style.addSource(GeoJsonSource(NODE_SOURCE, FeatureCollection.fromFeatures(latestNodes.map { node ->
-                    Feature.fromGeometry(Point.fromLngLat(node.longitude, node.latitude)).apply {
-                        addStringProperty("name", node.name)
-                        addNumberProperty("type", node.type)
-                    }
-                })))
                 // Independent static control: central Reykjavik, not a radio contact.
                 style.addSource(GeoJsonSource(CONTROL_SOURCE, FeatureCollection.fromFeatures(
                     listOf(Feature.fromGeometry(Point.fromLngLat(-21.94, 64.145)))
@@ -202,23 +193,6 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     )
                 )
                 style.addLayer(
-                    CircleLayer("meshtop-node-points", NODE_SOURCE).withProperties(
-                        circleRadius(12f),
-                        circleColor("#FF3030"),
-                        circleStrokeColor("#FFFFFF"),
-                        circleStrokeWidth(3f)
-                    )
-                )
-                style.addLayer(
-                    SymbolLayer("meshtop-node-labels", NODE_SOURCE).withProperties(
-                        textField("{name}"),
-                        textSize(10f),
-                        textColor("#F2F6F7"),
-                        textHaloColor("#101619"),
-                        textHaloWidth(1.2f)
-                    )
-                )
-                style.addLayer(
                     CircleLayer("meshtop-control-point", CONTROL_SOURCE).withProperties(
                         circleRadius(16f),
                         circleColor("#FFFF00"),
@@ -226,7 +200,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                         circleStrokeWidth(3f)
                     )
                 )
-                mapDiagnostics = "Style loaded · node source added · control source added"
+                mapDiagnostics = "Style loaded · control source added"
                 styleReady = true
             }
         }
@@ -262,14 +236,35 @@ fun LiveMapScreen(vm: RadioViewModel) {
 
     LaunchedEffect(map, styleReady, nodes) {
         if (!styleReady) return@LaunchedEffect
-        val source = map?.style?.getSourceAs<GeoJsonSource>(NODE_SOURCE) ?: return@LaunchedEffect
+        val style = map?.style ?: return@LaunchedEffect
         val features = nodes.map { node ->
             Feature.fromGeometry(Point.fromLngLat(node.longitude, node.latitude)).apply {
                 addStringProperty("name", node.name)
                 addNumberProperty("type", node.type)
             }
         }
-        source.setGeoJson(FeatureCollection.fromFeatures(features).toJson())
+        // Remove dependent layers before removing their source.
+        if (style.getLayer("meshtop-node-labels") != null) style.removeLayer("meshtop-node-labels")
+        if (style.getLayer("meshtop-node-points") != null) style.removeLayer("meshtop-node-points")
+        if (style.getSourceAs<GeoJsonSource>(NODE_SOURCE) != null) style.removeSource(NODE_SOURCE)
+        style.addSource(GeoJsonSource(NODE_SOURCE, FeatureCollection.fromFeatures(features)))
+        style.addLayer(
+                    CircleLayer("meshtop-node-points", NODE_SOURCE).withProperties(
+                        circleRadius(12f),
+                        circleColor("#FF3030"),
+                        circleStrokeColor("#FFFFFF"),
+                        circleStrokeWidth(3f)
+                    )
+                )
+        style.addLayer(
+                    SymbolLayer("meshtop-node-labels", NODE_SOURCE).withProperties(
+                        textField("{name}"),
+                        textSize(10f),
+                        textColor("#F2F6F7"),
+                        textHaloColor("#101619"),
+                        textHaloWidth(1.2f)
+                    )
+                )
         nodeUpdates++
     }
 
@@ -284,7 +279,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
             ?.setGeoJson(FeatureCollection.fromFeatures(pathFeatures))
     }
 
-    LaunchedEffect(map, styleReady, nodes, showCoordinates) {
+    LaunchedEffect(map, styleReady, nodes, showCoordinates, nodeUpdates) {
         if (!styleReady) return@LaunchedEffect
         val currentStyle = map?.style ?: return@LaunchedEffect
         val nodeFeatures = nodes.map { node ->
@@ -342,7 +337,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
             modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                Text("LIVE RADIO MAP", color = MapTeal, fontSize = 11.sp)
+                Text("LIVE RADIO MAP · 0.3.3-14", color = MapTeal, fontSize = 11.sp)
                 Text(
                     "${nodes.size} located nodes  ·  ${paths.size} resolved packet paths  ·  ${snapshot.heardPackets.size} heard packets",
                     color = Color.White,
@@ -355,7 +350,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 )
                 Text(mapDiagnostics, color = MapMuted, fontSize = 9.sp)
                 Text(renderDiagnostics, color = MapMuted, fontSize = 9.sp)
-                Text("Node source updates: $nodeUpdates", color = MapMuted, fontSize = 9.sp)
+                Text("Node source recreations: $nodeUpdates", color = MapMuted, fontSize = 9.sp)
                 Text(if (showCoordinates) "Hide coordinates" else "Show coordinates",
                     color = MapTeal, fontSize = 11.sp,
                     modifier = Modifier.clickable { showCoordinates = !showCoordinates }.padding(vertical = 4.dp))
