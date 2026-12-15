@@ -146,6 +146,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
     var framedSignature by remember { mutableStateOf("") }
+    var mapDiagnostics by remember { mutableStateOf("Waiting for map style…") }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -199,6 +200,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                         textHaloWidth(1.2f)
                     )
                 )
+                mapDiagnostics = "Style loaded · node source added · point layer added · label layer added"
                 styleReady = true
             }
         }
@@ -217,8 +219,19 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 addNumberProperty("type", node.type)
             }
         }
-        currentStyle.getSourceAs<GeoJsonSource>(NODE_SOURCE)
-            ?.setGeoJson(FeatureCollection.fromFeatures(nodeFeatures))
+        val nodeSource = currentStyle.getSourceAs<GeoJsonSource>(NODE_SOURCE)
+        nodeSource?.setGeoJson(FeatureCollection.fromFeatures(nodeFeatures))
+        val pointLayerPresent = currentStyle.getLayer("meshtop-node-points") != null
+        val labelLayerPresent = currentStyle.getLayer("meshtop-node-labels") != null
+        val camera = map?.cameraPosition
+        mapDiagnostics = buildString {
+            append("Node features: ${nodeFeatures.size} · source: ${if (nodeSource != null) "OK" else "MISSING"}")
+            append(" · point layer: ${if (pointLayerPresent) "OK" else "MISSING"}")
+            append(" · labels: ${if (labelLayerPresent) "OK" else "MISSING"}")
+            if (camera != null) {
+                append("\\nCamera: ${"%.4f".format(camera.target.latitude)}, ${"%.4f".format(camera.target.longitude)} · zoom ${"%.1f".format(camera.zoom)}")
+            }
+        }
         val pathFeatures = paths.map { path ->
             Feature.fromGeometry(
                 LineString.fromLngLats(path.points.map { Point.fromLngLat(it.longitude, it.latitude) })
@@ -267,6 +280,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     color = MapMuted,
                     fontSize = 9.sp
                 )
+                Text(mapDiagnostics, color = MapMuted, fontSize = 9.sp)
             }
         }
 
