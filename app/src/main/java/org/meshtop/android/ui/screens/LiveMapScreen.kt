@@ -228,8 +228,9 @@ fun LiveMapScreen(vm: RadioViewModel) {
             append("Node features: ${nodeFeatures.size} · source: ${if (nodeSource != null) "OK" else "MISSING"}")
             append(" · point layer: ${if (pointLayerPresent) "OK" else "MISSING"}")
             append(" · labels: ${if (labelLayerPresent) "OK" else "MISSING"}")
-            if (camera != null) {
-                append("\nCamera: ${"%.4f".format(camera.target.latitude)}, ${"%.4f".format(camera.target.longitude)} · zoom ${"%.1f".format(camera.zoom)}")
+            val cameraTarget = camera?.target
+            if (camera != null && cameraTarget != null) {
+                append("\nCamera: ${"%.4f".format(cameraTarget.latitude)}, ${"%.4f".format(cameraTarget.longitude)} · zoom ${"%.1f".format(camera.zoom)}")
             }
         }
         val pathFeatures = paths.map { path ->
