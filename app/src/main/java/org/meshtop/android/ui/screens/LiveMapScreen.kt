@@ -16,6 +16,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,6 +59,7 @@ import org.maplibre.geojson.Point
 
 private const val MAP_STYLE = "https://tiles.openfreemap.org/styles/fiord"
 private const val NODE_SOURCE = "meshtop-radio-nodes"
+private const val CONTROL_SOURCE = "meshtop-debug-control"
 private const val PATH_SOURCE = "meshtop-heard-packet-paths"
 
 private val MapPanel = Color(0xE6192328)
@@ -173,12 +175,23 @@ fun LiveMapScreen(vm: RadioViewModel) {
         }
     }
 
+    val latestNodes by rememberUpdatedState(nodes)
+
     LaunchedEffect(mapView) {
         mapView.getMapAsync { readyMap ->
             map = readyMap
             readyMap.uiSettings.isAttributionEnabled = true
             readyMap.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style ->
-                style.addSource(GeoJsonSource(NODE_SOURCE, FeatureCollection.fromFeatures(emptyArray<Feature>())))
+                style.addSource(GeoJsonSource(NODE_SOURCE, FeatureCollection.fromFeatures(latestNodes.map { node ->
+                    Feature.fromGeometry(Point.fromLngLat(node.longitude, node.latitude)).apply {
+                        addStringProperty("name", node.name)
+                        addNumberProperty("type", node.type)
+                    }
+                })))
+                // Independent static control: central Reykjavik, not a radio contact.
+                style.addSource(GeoJsonSource(CONTROL_SOURCE, FeatureCollection.fromFeatures(
+                    listOf(Feature.fromGeometry(Point.fromLngLat(-21.94, 64.145)))
+                )))
                 style.addSource(GeoJsonSource(PATH_SOURCE, FeatureCollection.fromFeatures(emptyArray<Feature>())))
                 style.addLayer(
                     LineLayer("meshtop-packet-lines", PATH_SOURCE).withProperties(
@@ -204,7 +217,15 @@ fun LiveMapScreen(vm: RadioViewModel) {
                         textHaloWidth(1.2f)
                     )
                 )
-                mapDiagnostics = "Style loaded · node source added · point layer added · label layer added"
+                style.addLayer(
+                    CircleLayer("meshtop-control-point", CONTROL_SOURCE).withProperties(
+                        circleRadius(16f),
+                        circleColor("#FFFF00"),
+                        circleStrokeColor("#000000"),
+                        circleStrokeWidth(3f)
+                    )
+                )
+                mapDiagnostics = "Style loaded · node source added · control source added"
                 styleReady = true
             }
         }
@@ -222,7 +243,11 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     RectF(0f, 0f, mapView.width.toFloat(), mapView.height.toFloat()),
                     "meshtop-node-points"
                 ).size
-                renderDiagnostics = "Rendered points: $rendered · zoom ${"%.1f".format(camera.zoom)}" +
+                val controlRendered = activeMap.queryRenderedFeatures(
+                    RectF(0f, 0f, mapView.width.toFloat(), mapView.height.toFloat()),
+                    "meshtop-control-point"
+                ).size
+                renderDiagnostics = "Rendered points: $rendered · control: $controlRendered · zoom ${"%.1f".format(camera.zoom)}" +
                     (target?.let { "\nCamera: ${"%.4f".format(it.latitude)}, ${"%.4f".format(it.longitude)}" } ?: "")
             }
             activeMap.addOnCameraIdleListener(listener)
