@@ -105,19 +105,37 @@ fun LiveMapScreen(vm: RadioViewModel) {
         byKey.values.toList()
     }
 
-    // A path is drawn only when every hop prefix resolves to exactly one geolocated contact.
-    // Ambiguous or incomplete paths are intentionally omitted rather than guessed.
+    // Flood paths store repeater key hashes, sender-side first. A one-hop packet still
+    // describes a drawable route when its advertised sender has a known location:
+    // sender -> repeater. Never guess when a hop hash is missing or ambiguous.
+    val packetsWithHops = remember(snapshot.heardPackets) {
+        snapshot.heardPackets.count { it.flood && it.hops.isNotEmpty() }
+    }
     val paths = remember(snapshot.heardPackets, nodes) {
         snapshot.heardPackets.mapNotNull { packet ->
-            if (!packet.flood || packet.hops.size < 2) return@mapNotNull null
-            val resolved = packet.hops.map { hop ->
+            if (!packet.flood || packet.hops.isEmpty()) return@mapNotNull null
+            val resolvedHops = packet.hops.map { hop ->
                 nodes.filter { it.key.startsWith(hop, ignoreCase = true) }
             }
-            if (resolved.any { it.size != 1 }) return@mapNotNull null
-            MapPacketPath(
-                packet.id,
-                resolved.map { matches -> LatLng(matches.single().latitude, matches.single().longitude) }
-            )
+            if (resolvedHops.any { it.size != 1 }) return@mapNotNull null
+
+            val routePoints = buildList {
+                // Advert packets identify the originating node; include it before the
+                // sender-side-first repeater hashes when that node is geolocated.
+                if (packet.key.isNotBlank()) {
+                    nodes.firstOrNull { it.key.equals(packet.key, ignoreCase = true) }?.let { sender ->
+                        add(LatLng(sender.latitude, sender.longitude))
+                    }
+                }
+                resolvedHops.forEach { matches ->
+                    val repeater = matches.single()
+                    add(LatLng(repeater.latitude, repeater.longitude))
+                }
+            }.distinct()
+
+            // A single hop without a located sender is only one point, not a path.
+            if (routePoints.size < 2) return@mapNotNull null
+            MapPacketPath(packet.id, routePoints)
         }.distinctBy { it.packetId to it.points }.takeLast(60)
     }
 
@@ -240,7 +258,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
                 Text("LIVE RADIO MAP", color = MapTeal, fontSize = 11.sp)
                 Text(
-                    "${nodes.size} located nodes  ·  ${paths.size} resolved packet paths",
+                    "${nodes.size} located nodes  ·  ${paths.size} resolved packet paths  ·  ${snapshot.heardPackets.size} heard packets",
                     color = Color.White,
                     fontSize = 12.sp
                 )
@@ -272,7 +290,11 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp)
             ) {
                 Text(
-                    "No packet paths can be resolved from the currently heard traffic and contact locations.",
+                    if (packetsWithHops == 0) {
+                        "No flooded packets with repeater-hop data have been heard yet. Paths appear when traffic is received through one or more repeaters."
+                    } else {
+                        "Flooded packets with hop data have been heard, but there is not yet a complete route with at least two uniquely located nodes. Advertised sender locations are included when available."
+                    },
                     color = MapMuted,
                     fontSize = 10.sp,
                     modifier = Modifier.padding(10.dp)
