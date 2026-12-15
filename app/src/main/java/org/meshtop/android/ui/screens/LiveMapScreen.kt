@@ -1,5 +1,7 @@
 package org.meshtop.android.ui.screens
 
+import android.graphics.RectF
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -147,6 +149,8 @@ fun LiveMapScreen(vm: RadioViewModel) {
     var styleReady by remember { mutableStateOf(false) }
     var framedSignature by remember { mutableStateOf("") }
     var mapDiagnostics by remember { mutableStateOf("Waiting for map style…") }
+    var renderDiagnostics by remember { mutableStateOf("Waiting for camera idle…") }
+    var showCoordinates by remember { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -185,10 +189,10 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 )
                 style.addLayer(
                     CircleLayer("meshtop-node-points", NODE_SOURCE).withProperties(
-                        circleRadius(6f),
-                        circleColor("#39C6A5"),
-                        circleStrokeColor("#101619"),
-                        circleStrokeWidth(1.8f)
+                        circleRadius(12f),
+                        circleColor("#FF3030"),
+                        circleStrokeColor("#FFFFFF"),
+                        circleStrokeWidth(3f)
                     )
                 )
                 style.addLayer(
@@ -206,11 +210,31 @@ fun LiveMapScreen(vm: RadioViewModel) {
         }
     }
 
+    DisposableEffect(map, styleReady, mapView) {
+        val activeMap = map
+        if (activeMap == null || !styleReady) {
+            onDispose { }
+        } else {
+            val listener = MapLibreMap.OnCameraIdleListener {
+                val camera = activeMap.cameraPosition
+                val target = camera.target
+                val rendered = activeMap.queryRenderedFeatures(
+                    RectF(0f, 0f, mapView.width.toFloat(), mapView.height.toFloat()),
+                    "meshtop-node-points"
+                ).size
+                renderDiagnostics = "Rendered points: $rendered · zoom ${"%.1f".format(camera.zoom)}" +
+                    (target?.let { "\nCamera: ${"%.4f".format(it.latitude)}, ${"%.4f".format(it.longitude)}" } ?: "")
+            }
+            activeMap.addOnCameraIdleListener(listener)
+            onDispose { activeMap.removeOnCameraIdleListener(listener) }
+        }
+    }
+
     val nodeSignature = remember(nodes) {
         nodes.joinToString("|") { "${it.key}:${it.latitude}:${it.longitude}" }
     }
 
-    LaunchedEffect(map, styleReady, nodes, paths) {
+    LaunchedEffect(map, styleReady, nodes, paths, showCoordinates) {
         if (!styleReady) return@LaunchedEffect
         val currentStyle = map?.style ?: return@LaunchedEffect
         val nodeFeatures = nodes.map { node ->
@@ -228,7 +252,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
             append("Node features: ${nodeFeatures.size} · source: ${if (nodeSource != null) "OK" else "MISSING"}")
             append(" · point layer: ${if (pointLayerPresent) "OK" else "MISSING"}")
             append(" · labels: ${if (labelLayerPresent) "OK" else "MISSING"}")
-            if (nodeFeatures.isNotEmpty()) {
+            if (showCoordinates && nodeFeatures.isNotEmpty()) {
                 append("\nFeature coordinates:")
                 nodes.forEach { node ->
                     append("\n${node.name}: ${"%.5f".format(node.latitude)}, ${"%.5f".format(node.longitude)}")
@@ -288,6 +312,10 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     fontSize = 9.sp
                 )
                 Text(mapDiagnostics, color = MapMuted, fontSize = 9.sp)
+                Text(renderDiagnostics, color = MapMuted, fontSize = 9.sp)
+                Text(if (showCoordinates) "Hide coordinates" else "Show coordinates",
+                    color = MapTeal, fontSize = 11.sp,
+                    modifier = Modifier.clickable { showCoordinates = !showCoordinates }.padding(vertical = 4.dp))
             }
         }
 
@@ -304,7 +332,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     modifier = Modifier.padding(16.dp)
                 )
             }
-        } else if (paths.isEmpty()) {
+        } else if (paths.isEmpty() && showCoordinates) {
             Surface(
                 color = MapPanel,
                 shape = RoundedCornerShape(10.dp),
