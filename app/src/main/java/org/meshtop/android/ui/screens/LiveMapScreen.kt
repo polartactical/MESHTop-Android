@@ -1,12 +1,26 @@
 package org.meshtop.android.ui.screens
 
-import android.graphics.RectF
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Typeface
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -28,6 +43,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.maplibre.android.MapLibre
+import org.maplibre.android.annotations.Icon
+import org.maplibre.android.annotations.IconFactory
 import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
@@ -36,12 +53,7 @@ import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
-import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.LineLayer
-import org.maplibre.android.style.layers.PropertyFactory.circleColor
-import org.maplibre.android.style.layers.PropertyFactory.circleRadius
-import org.maplibre.android.style.layers.PropertyFactory.circleStrokeColor
-import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
@@ -50,21 +62,41 @@ import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
+import org.meshtop.android.BuildConfig
 
 private const val MAP_STYLE = "https://tiles.openfreemap.org/styles/fiord"
-private const val CONTROL_SOURCE = "meshtop-debug-control"
 private const val PATH_SOURCE = "meshtop-heard-packet-paths"
 
 private val MapPanel = Color(0xE6192328)
 private val MapTeal = Color(0xFF39C6A5)
 private val MapMuted = Color(0xFFB0C0C4)
 
+private enum class NodeRole(val title: String, val glyph: String, val color: String) {
+    NODE("Node", "N", "#1769C4"),
+    REPEATER("Repeater", "R", "#C75A11"),
+    ROOM("Room server", "S", "#783EB7"),
+    UNKNOWN("Unknown role", "?", "#596B79");
+
+    companion object {
+        fun fromType(type: Int): NodeRole = when (type) {
+            1 -> NODE
+            2 -> REPEATER
+            3 -> ROOM
+            else -> UNKNOWN
+        }
+    }
+}
+
+private const val FAVORITE_COLOR = "#148447"
+
 private data class MapNode(
     val key: String,
     val name: String,
     val latitude: Double,
     val longitude: Double,
-    val type: Int
+    val role: NodeRole,
+    val favorite: Boolean,
+    val origin: String
 )
 
 private data class MapPacketPath(
@@ -78,13 +110,34 @@ fun LiveMapScreen(vm: RadioViewModel) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val nodes = remember(snapshot.contacts, snapshot.heardPackets) {
+    // Map favorites are device-local overrides. Until explicitly changed on the map,
+    // inherit the radio's contact favorite flag. Advert-only nodes use the same key store.
+    val favoritePrefs = remember(context) {
+        context.getSharedPreferences("meshtop_map_favorites", Context.MODE_PRIVATE)
+    }
+    var favoriteOverrides by remember(favoritePrefs) {
+        mutableStateOf(favoritePrefs.all.mapNotNull { (key, value) ->
+            (value as? Boolean)?.let { key to it }
+        }.toMap())
+    }
+    var showNodes by rememberSaveable { mutableStateOf(true) }
+    var showRepeaters by rememberSaveable { mutableStateOf(true) }
+    var showRooms by rememberSaveable { mutableStateOf(true) }
+    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
+    var selectedKey by remember { mutableStateOf<String?>(null) }
+
+    val nodes = remember(snapshot.contacts, snapshot.heardPackets, favoriteOverrides) {
+        val contactsByKey = snapshot.contacts.associateBy { it.key.lowercase() }
         val byKey = linkedMapOf<String, MapNode>()
         snapshot.contacts.forEach { contact ->
-            if (contact.hasLocation && validCoordinate(contact.latitude, contact.longitude)) {
-                byKey[contact.key.lowercase()] = MapNode(
-                    contact.key, contact.name.ifBlank { contact.key.take(8) },
-                    contact.latitude, contact.longitude, contact.type
+            if (contact.key.isNotBlank() && contact.hasLocation &&
+                validCoordinate(contact.latitude, contact.longitude)
+            ) {
+                val key = contact.key.lowercase()
+                byKey[key] = MapNode(
+                    key, contact.name.ifBlank { key.take(8) },
+                    contact.latitude, contact.longitude, NodeRole.fromType(contact.type),
+                    favoriteOverrides[key] ?: contact.favorite, "Contact"
                 )
             }
         }
@@ -92,14 +145,32 @@ fun LiveMapScreen(vm: RadioViewModel) {
             if (packet.type == 0x04 && packet.hasLocation &&
                 packet.key.isNotBlank() && validCoordinate(packet.latitude, packet.longitude)
             ) {
+                val key = packet.key.lowercase()
+                val contact = contactsByKey[key]
+                val contactRole = contact?.let { NodeRole.fromType(it.type) }
+                val role = contactRole?.takeUnless { it == NodeRole.UNKNOWN }
+                    ?: NodeRole.fromType(packet.role)
                 byKey.putIfAbsent(
-                    packet.key.lowercase(),
-                    MapNode(packet.key, packet.name.ifBlank { packet.key.take(8) },
-                        packet.latitude, packet.longitude, packet.role)
+                    key,
+                    MapNode(key, contact?.name?.takeIf { it.isNotBlank() }
+                        ?: packet.name.ifBlank { key.take(8) },
+                        packet.latitude, packet.longitude, role,
+                        favoriteOverrides[key] ?: contact?.favorite ?: false, "Advert")
                 )
             }
         }
         byKey.values.toList()
+    }
+
+    val visibleNodes = remember(nodes, showNodes, showRepeaters, showRooms, favoritesOnly) {
+        nodes.filter { node ->
+            val roleEnabled = when (node.role) {
+                NodeRole.NODE, NodeRole.UNKNOWN -> showNodes
+                NodeRole.REPEATER -> showRepeaters
+                NodeRole.ROOM -> showRooms
+            }
+            roleEnabled && (!favoritesOnly || node.favorite)
+        }
     }
 
     // Flood paths store repeater key hashes, sender-side first. A one-hop packet still
@@ -143,9 +214,17 @@ fun LiveMapScreen(vm: RadioViewModel) {
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
     var framedSignature by remember { mutableStateOf("") }
-    var mapDiagnostics by remember { mutableStateOf("Waiting for map style…") }
     var renderDiagnostics by remember { mutableStateOf("Waiting for camera idle…") }
-    var showCoordinates by remember { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var markerKeys by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
+    // Reuse each icon variant across all markers to avoid allocating a bitmap per node.
+    val markerIcons = remember(mapView) {
+        NodeRole.values().flatMap { role ->
+            listOf(false, true).map { favorite ->
+                (role to favorite) to createNodeIcon(context, role, favorite)
+            }
+        }.toMap()
+    }
     var nodeUpdates by remember { mutableStateOf(0) }
 
     DisposableEffect(lifecycleOwner, mapView) {
@@ -174,10 +253,6 @@ fun LiveMapScreen(vm: RadioViewModel) {
             map = readyMap
             readyMap.uiSettings.isAttributionEnabled = true
             readyMap.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style ->
-                // Independent static control: central Reykjavik, not a radio contact.
-                style.addSource(GeoJsonSource(CONTROL_SOURCE, FeatureCollection.fromFeatures(
-                    listOf(Feature.fromGeometry(Point.fromLngLat(-21.94, 64.145)))
-                )))
                 style.addSource(GeoJsonSource(PATH_SOURCE, FeatureCollection.fromFeatures(emptyArray<Feature>())))
                 style.addLayer(
                     LineLayer("meshtop-packet-lines", PATH_SOURCE).withProperties(
@@ -186,63 +261,81 @@ fun LiveMapScreen(vm: RadioViewModel) {
                         lineOpacity(0.72f)
                     )
                 )
-                style.addLayer(
-                    CircleLayer("meshtop-control-point", CONTROL_SOURCE).withProperties(
-                        circleRadius(16f),
-                        circleColor("#FFFF00"),
-                        circleStrokeColor("#000000"),
-                        circleStrokeWidth(3f)
-                    )
-                )
-                mapDiagnostics = "Style loaded · control source added"
                 styleReady = true
             }
         }
     }
 
-    DisposableEffect(map, styleReady, mapView) {
+    DisposableEffect(map, styleReady) {
+        val activeMap = map
+        if (activeMap == null || !styleReady) {
+            onDispose { }
+        } else {
+            activeMap.setOnMarkerClickListener { marker ->
+                val key = markerKeys[marker.id]
+                if (key != null) {
+                    selectedKey = key
+                    true
+                } else {
+                    false
+                }
+            }
+            onDispose { activeMap.setOnMarkerClickListener(null) }
+        }
+    }
+
+    val nodeSignature = remember(nodes) {
+        nodes.sortedBy { it.key }.joinToString("|") { "${it.key}:${it.latitude}:${it.longitude}" }
+    }
+
+    LaunchedEffect(map, styleReady, visibleNodes, markerIcons) {
+        if (!styleReady) return@LaunchedEffect
+        val activeMap = map ?: return@LaunchedEffect
+        // Keep the native annotation path that made real nodes visible in PR #15.
+        activeMap.markers.toList().forEach { activeMap.removeMarker(it) }
+        val keys = mutableMapOf<Long, String>()
+        visibleNodes.forEach { node ->
+            val marker = activeMap.addMarker(
+                MarkerOptions()
+                    .position(LatLng(node.latitude, node.longitude))
+                    .title(node.name)
+                    .icon(markerIcons.getValue(node.role to node.favorite))
+            )
+            keys[marker.id] = node.key
+        }
+        markerKeys = keys.toMap()
+        nodeUpdates++
+    }
+
+    DisposableEffect(map, styleReady, mapView, nodeUpdates, showDiagnostics) {
         val activeMap = map
         if (activeMap == null || !styleReady) {
             onDispose { }
         } else {
             val listener = MapLibreMap.OnCameraIdleListener {
                 val camera = activeMap.cameraPosition
-                val target = camera.target
                 val markers = activeMap.markers
                 val inViewport = markers.count { marker ->
                     val point = activeMap.projection.toScreenLocation(marker.position)
                     point.x >= 0f && point.x < mapView.width.toFloat() &&
                         point.y >= 0f && point.y < mapView.height.toFloat()
                 }
-                val controlRendered = activeMap.queryRenderedFeatures(
-                    RectF(0f, 0f, mapView.width.toFloat(), mapView.height.toFloat()),
-                    "meshtop-control-point"
-                ).size
-                renderDiagnostics = "Annotations: ${markers.size} · in viewport: $inViewport · control: $controlRendered · zoom ${"%.1f".format(camera.zoom)}" +
-                    (target?.let { "\nCamera: ${"%.4f".format(it.latitude)}, ${"%.4f".format(it.longitude)}" } ?: "")
+                renderDiagnostics = buildString {
+                    append("Registered annotations: ${markers.size} · in viewport: $inViewport · zoom ${"%.1f".format(camera.zoom)}")
+                    camera.target?.let { append("\nCamera: ${"%.4f".format(it.latitude)}, ${"%.4f".format(it.longitude)}") }
+                    if (showDiagnostics) {
+                        markers.forEach { marker ->
+                            val position = marker.position
+                            val point = activeMap.projection.toScreenLocation(position)
+                            append("\n${marker.title}: ${"%.5f".format(position.latitude)}, ${"%.5f".format(position.longitude)} · px ${point.x.toInt()}, ${point.y.toInt()}")
+                        }
+                    }
+                }
             }
             activeMap.addOnCameraIdleListener(listener)
+            listener.onCameraIdle()
             onDispose { activeMap.removeOnCameraIdleListener(listener) }
         }
-    }
-
-    val nodeSignature = remember(nodes) {
-        nodes.joinToString("|") { "${it.key}:${it.latitude}:${it.longitude}" }
-    }
-
-    LaunchedEffect(map, styleReady, nodes) {
-        if (!styleReady) return@LaunchedEffect
-        val activeMap = map ?: return@LaunchedEffect
-        // This screen owns all native annotations; the control is a separate style layer.
-        activeMap.markers.toList().forEach { activeMap.removeMarker(it) }
-        nodes.forEach { node ->
-            activeMap.addMarker(
-                MarkerOptions()
-                    .position(LatLng(node.latitude, node.longitude))
-                    .title(node.name)
-            )
-        }
-        nodeUpdates++
     }
 
     LaunchedEffect(map, styleReady, paths) {
@@ -256,25 +349,11 @@ fun LiveMapScreen(vm: RadioViewModel) {
             ?.setGeoJson(FeatureCollection.fromFeatures(pathFeatures))
     }
 
-    LaunchedEffect(map, styleReady, nodes, showCoordinates, nodeUpdates) {
-        if (!styleReady) return@LaunchedEffect
-        val activeMap = map ?: return@LaunchedEffect
-        val camera = activeMap.cameraPosition
-        mapDiagnostics = buildString {
-            append("Native markers: ${activeMap.markers.size} / ${nodes.size}")
-            if (showCoordinates && nodes.isNotEmpty()) {
-                append("\nNode coordinates and projected pixels:")
-                nodes.forEach { node ->
-                    val point = activeMap.projection.toScreenLocation(LatLng(node.latitude, node.longitude))
-                    append("\n${node.name}: ${"%.5f".format(node.latitude)}, ${"%.5f".format(node.longitude)} · px ${point.x.toInt()}, ${point.y.toInt()}")
-                }
-            }
-            val cameraTarget = camera?.target
-            if (camera != null && cameraTarget != null) {
-                append("\nCamera at data update: ${"%.4f".format(cameraTarget.latitude)}, ${"%.4f".format(cameraTarget.longitude)} · zoom ${"%.1f".format(camera.zoom)}")
-            }
-        }
-
+    // Filtering and starring must not move the user's camera. Fit only when
+    // the full set of located nodes (or their coordinates) has actually changed.
+    LaunchedEffect(map, styleReady, nodeSignature) {
+        if (!styleReady || map == null) return@LaunchedEffect
+        if (nodes.isEmpty()) framedSignature = ""
         if (nodes.isNotEmpty() && nodeSignature != framedSignature) {
             val boundsBuilder = LatLngBounds.Builder()
             nodes.forEach { boundsBuilder.include(LatLng(it.latitude, it.longitude)) }
@@ -289,7 +368,18 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     )
                 )
             } else {
-                map?.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 72))
+                // Leave space for both map overlays when the view has been laid out.
+                val density = context.resources.displayMetrics.density
+                val bounds = boundsBuilder.build()
+                val update = if (mapView.width > 0 && mapView.height > 0) {
+                    val side = (28 * density).toInt().coerceAtMost(mapView.width / 4)
+                    val top = (110 * density).toInt().coerceAtMost(mapView.height / 3)
+                    val bottom = (150 * density).toInt().coerceAtMost(mapView.height / 3)
+                    CameraUpdateFactory.newLatLngBounds(bounds, side, top, side, bottom)
+                } else {
+                    CameraUpdateFactory.newLatLngBounds(bounds, 72)
+                }
+                map?.animateCamera(update)
             }
             framedSignature = nodeSignature
         }
@@ -304,9 +394,9 @@ fun LiveMapScreen(vm: RadioViewModel) {
             modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                Text("LIVE RADIO MAP · 0.3.3-15", color = MapTeal, fontSize = 11.sp)
+                Text("LIVE RADIO MAP · ${BuildConfig.VERSION_NAME}", color = MapTeal, fontSize = 11.sp)
                 Text(
-                    "${nodes.size} located nodes  ·  ${paths.size} resolved packet paths  ·  ${snapshot.heardPackets.size} heard packets",
+                    "${visibleNodes.size} of ${nodes.size} located nodes shown · ${paths.size} resolved paths · ${snapshot.heardPackets.size} heard packets",
                     color = Color.White,
                     fontSize = 12.sp
                 )
@@ -315,12 +405,48 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     color = MapMuted,
                     fontSize = 9.sp
                 )
-                Text(mapDiagnostics, color = MapMuted, fontSize = 9.sp)
-                Text(renderDiagnostics, color = MapMuted, fontSize = 9.sp)
-                Text("Annotation refreshes: $nodeUpdates", color = MapMuted, fontSize = 9.sp)
-                Text(if (showCoordinates) "Hide coordinates" else "Show coordinates",
+                Text(
+                    if (showDiagnostics) "Hide diagnostics ▲" else "Show diagnostics ▼",
                     color = MapTeal, fontSize = 11.sp,
-                    modifier = Modifier.clickable { showCoordinates = !showCoordinates }.padding(vertical = 4.dp))
+                    modifier = Modifier.clickable { showDiagnostics = !showDiagnostics }.padding(vertical = 6.dp)
+                )
+                if (showDiagnostics) {
+                    Column(Modifier.heightIn(max = 150.dp).verticalScroll(rememberScrollState())) {
+                        Text(
+                            if (styleReady) "Map style loaded" else "Waiting for map style…",
+                            color = MapMuted, fontSize = 10.sp
+                        )
+                        Text("Native markers expected: ${visibleNodes.size} · refreshes: $nodeUpdates", color = MapMuted, fontSize = 10.sp)
+                        Text(renderDiagnostics, color = MapMuted, fontSize = 10.sp)
+                        if (paths.isEmpty()) {
+                            Text(
+                                if (packetsWithHops == 0) "No flooded packets with repeater-hop data heard yet."
+                                else "Hop data heard, but no route with at least two uniquely located nodes could be resolved.",
+                                color = MapMuted, fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // The filter controls double as a compact marker legend.
+        Surface(
+            color = MapPanel,
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.align(Alignment.BottomStart).padding(start = 10.dp, end = 10.dp, bottom = 30.dp)
+        ) {
+            Column(Modifier.padding(horizontal = 9.dp, vertical = 3.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MapFilter("Nodes / other", NodeRole.NODE.glyph, NodeRole.NODE.color, showNodes) { showNodes = !showNodes }
+                    MapFilter("Repeaters", NodeRole.REPEATER.glyph, NodeRole.REPEATER.color, showRepeaters) { showRepeaters = !showRepeaters }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MapFilter("Room servers", NodeRole.ROOM.glyph, NodeRole.ROOM.color, showRooms) { showRooms = !showRooms }
+                    MapFilter("Favorites only", "★", FAVORITE_COLOR, favoritesOnly) { favoritesOnly = !favoritesOnly }
+                }
+                Text("★ keeps its role letter · ? unknown role", color = MapMuted, fontSize = 9.sp,
+                    modifier = Modifier.padding(bottom = 4.dp))
             }
         }
 
@@ -337,25 +463,111 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     modifier = Modifier.padding(16.dp)
                 )
             }
-        } else if (paths.isEmpty() && showCoordinates) {
+        } else if (visibleNodes.isEmpty()) {
             Surface(
                 color = MapPanel,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp)
+                modifier = Modifier.align(Alignment.Center).padding(24.dp)
             ) {
                 Text(
-                    if (packetsWithHops == 0) {
-                        "No flooded packets with repeater-hop data have been heard yet. Paths appear when traffic is received through one or more repeaters."
-                    } else {
-                        "Flooded packets with hop data have been heard, but there is not yet a complete route with at least two uniquely located nodes. Advertised sender locations are included when available."
-                    },
-                    color = MapMuted,
-                    fontSize = 10.sp,
-                    modifier = Modifier.padding(10.dp)
+                    "No nodes match these filters.",
+                    color = Color.White,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(16.dp)
                 )
             }
         }
     }
+
+    LaunchedEffect(nodes, selectedKey) {
+        if (selectedKey != null && nodes.none { it.key == selectedKey }) selectedKey = null
+    }
+    nodes.firstOrNull { it.key == selectedKey }?.let { node ->
+        AlertDialog(
+            onDismissRequest = { selectedKey = null },
+            containerColor = Color(0xFF192328),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = { Text(node.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(node.role.title + if (node.favorite) " · ★ Favorite" else "")
+                    Text("Coordinates: ${"%.5f".format(node.latitude)}, ${"%.5f".format(node.longitude)}")
+                    Text("Public key: ${node.key.take(12)}${if (node.key.length > 12) "…" else ""}")
+                    Text("Location source: ${node.origin}", color = MapMuted)
+                    Text("Map favorites are saved on this device.", color = MapMuted, fontSize = 11.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val favorite = !node.favorite
+                    favoritePrefs.edit().putBoolean(node.key, favorite).apply()
+                    favoriteOverrides = favoriteOverrides + (node.key to favorite)
+                    selectedKey = null
+                }) {
+                    Text(if (node.favorite) "Remove favorite" else "Add favorite", color = MapTeal)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedKey = null }) { Text("Close", color = MapMuted) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MapFilter(label: String, glyph: String, color: String, selected: Boolean, onClick: () -> Unit) {
+    FilterChip(
+        selected = selected,
+        onClick = onClick,
+        label = { Text(label, fontSize = 11.sp) },
+        leadingIcon = {
+            Surface(color = Color(AndroidColor.parseColor(color)), shape = RoundedCornerShape(4.dp)) {
+                Text(glyph, color = Color.White, fontSize = 12.sp,
+                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+            }
+        }
+    )
+}
+
+private fun createNodeIcon(context: Context, role: NodeRole, favorite: Boolean): Icon {
+    val density = context.resources.displayMetrics.density
+    val bitmap = Bitmap.createBitmap(
+        (36 * density).toInt().coerceAtLeast(1),
+        (44 * density).toInt().coerceAtLeast(1),
+        Bitmap.Config.ARGB_8888
+    ).apply { this.density = context.resources.displayMetrics.densityDpi }
+    val canvas = Canvas(bitmap)
+    canvas.scale(density, density)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    val pin = Path().apply {
+        moveTo(18f, 42f)
+        cubicTo(15f, 36f, 3f, 25f, 3f, 18f)
+        cubicTo(3f, 9f, 9f, 3f, 18f, 3f)
+        cubicTo(27f, 3f, 33f, 9f, 33f, 18f)
+        cubicTo(33f, 25f, 21f, 36f, 18f, 42f)
+        close()
+    }
+    paint.color = AndroidColor.parseColor(if (favorite) FAVORITE_COLOR else role.color)
+    canvas.drawPath(pin, paint)
+    paint.style = Paint.Style.STROKE
+    paint.strokeWidth = 2f
+    paint.color = AndroidColor.WHITE
+    canvas.drawPath(pin, paint)
+    paint.style = Paint.Style.FILL
+    paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    paint.textAlign = Paint.Align.CENTER
+    paint.textSize = 16f
+    canvas.drawText(role.glyph, 18f, 23f, paint)
+    if (favorite) {
+        // The green pin and star indicate favorite status; the underlying role letter remains.
+        paint.color = AndroidColor.WHITE
+        canvas.drawCircle(29f, 7f, 6.5f, paint)
+        paint.color = AndroidColor.parseColor(FAVORITE_COLOR)
+        paint.textSize = 10f
+        canvas.drawText("★", 29f, 10.5f, paint)
+    }
+    return IconFactory.getInstance(context).fromBitmap(bitmap)
 }
 
 private fun validCoordinate(latitude: Double, longitude: Double): Boolean =
