@@ -153,6 +153,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
     var mapDiagnostics by remember { mutableStateOf("Waiting for map style…") }
     var renderDiagnostics by remember { mutableStateOf("Waiting for camera idle…") }
     var showCoordinates by remember { mutableStateOf(false) }
+    var nodeUpdates by remember { mutableStateOf(0) }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -259,7 +260,31 @@ fun LiveMapScreen(vm: RadioViewModel) {
         nodes.joinToString("|") { "${it.key}:${it.latitude}:${it.longitude}" }
     }
 
-    LaunchedEffect(map, styleReady, nodes, paths, showCoordinates) {
+    LaunchedEffect(map, styleReady, nodes) {
+        if (!styleReady) return@LaunchedEffect
+        val source = map?.style?.getSourceAs<GeoJsonSource>(NODE_SOURCE) ?: return@LaunchedEffect
+        val features = nodes.map { node ->
+            Feature.fromGeometry(Point.fromLngLat(node.longitude, node.latitude)).apply {
+                addStringProperty("name", node.name)
+                addNumberProperty("type", node.type)
+            }
+        }
+        source.setGeoJson(FeatureCollection.fromFeatures(features).toJson())
+        nodeUpdates++
+    }
+
+    LaunchedEffect(map, styleReady, paths) {
+        if (!styleReady) return@LaunchedEffect
+        val pathFeatures = paths.map { path ->
+            Feature.fromGeometry(
+                LineString.fromLngLats(path.points.map { Point.fromLngLat(it.longitude, it.latitude) })
+            ).apply { addNumberProperty("packet_id", path.packetId) }
+        }
+        map?.style?.getSourceAs<GeoJsonSource>(PATH_SOURCE)
+            ?.setGeoJson(FeatureCollection.fromFeatures(pathFeatures))
+    }
+
+    LaunchedEffect(map, styleReady, nodes, showCoordinates) {
         if (!styleReady) return@LaunchedEffect
         val currentStyle = map?.style ?: return@LaunchedEffect
         val nodeFeatures = nodes.map { node ->
@@ -269,7 +294,6 @@ fun LiveMapScreen(vm: RadioViewModel) {
             }
         }
         val nodeSource = currentStyle.getSourceAs<GeoJsonSource>(NODE_SOURCE)
-        nodeSource?.setGeoJson(FeatureCollection.fromFeatures(nodeFeatures))
         val pointLayerPresent = currentStyle.getLayer("meshtop-node-points") != null
         val labelLayerPresent = currentStyle.getLayer("meshtop-node-labels") != null
         val camera = map?.cameraPosition
@@ -288,13 +312,6 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 append("\nCamera at data update: ${"%.4f".format(cameraTarget.latitude)}, ${"%.4f".format(cameraTarget.longitude)} · zoom ${"%.1f".format(camera.zoom)}")
             }
         }
-        val pathFeatures = paths.map { path ->
-            Feature.fromGeometry(
-                LineString.fromLngLats(path.points.map { Point.fromLngLat(it.longitude, it.latitude) })
-            ).apply { addNumberProperty("packet_id", path.packetId) }
-        }
-        currentStyle.getSourceAs<GeoJsonSource>(PATH_SOURCE)
-            ?.setGeoJson(FeatureCollection.fromFeatures(pathFeatures))
 
         if (nodes.isNotEmpty() && nodeSignature != framedSignature) {
             val boundsBuilder = LatLngBounds.Builder()
@@ -338,6 +355,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 )
                 Text(mapDiagnostics, color = MapMuted, fontSize = 9.sp)
                 Text(renderDiagnostics, color = MapMuted, fontSize = 9.sp)
+                Text("Node source updates: $nodeUpdates", color = MapMuted, fontSize = 9.sp)
                 Text(if (showCoordinates) "Hide coordinates" else "Show coordinates",
                     color = MapTeal, fontSize = 11.sp,
                     modifier = Modifier.clickable { showCoordinates = !showCoordinates }.padding(vertical = 4.dp))
