@@ -28,6 +28,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import org.maplibre.android.MapLibre
+import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -44,12 +45,6 @@ import org.maplibre.android.style.layers.PropertyFactory.circleStrokeWidth
 import org.maplibre.android.style.layers.PropertyFactory.lineColor
 import org.maplibre.android.style.layers.PropertyFactory.lineOpacity
 import org.maplibre.android.style.layers.PropertyFactory.lineWidth
-import org.maplibre.android.style.layers.PropertyFactory.textColor
-import org.maplibre.android.style.layers.PropertyFactory.textField
-import org.maplibre.android.style.layers.PropertyFactory.textHaloColor
-import org.maplibre.android.style.layers.PropertyFactory.textHaloWidth
-import org.maplibre.android.style.layers.PropertyFactory.textSize
-import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.geojson.Feature
 import org.maplibre.geojson.FeatureCollection
@@ -57,7 +52,6 @@ import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 
 private const val MAP_STYLE = "https://tiles.openfreemap.org/styles/fiord"
-private const val NODE_SOURCE = "meshtop-radio-nodes"
 private const val CONTROL_SOURCE = "meshtop-debug-control"
 private const val PATH_SOURCE = "meshtop-heard-packet-paths"
 
@@ -214,15 +208,17 @@ fun LiveMapScreen(vm: RadioViewModel) {
             val listener = MapLibreMap.OnCameraIdleListener {
                 val camera = activeMap.cameraPosition
                 val target = camera.target
-                val rendered = activeMap.queryRenderedFeatures(
-                    RectF(0f, 0f, mapView.width.toFloat(), mapView.height.toFloat()),
-                    "meshtop-node-points"
-                ).size
+                val markers = activeMap.markers
+                val inViewport = markers.count { marker ->
+                    val point = activeMap.projection.toScreenLocation(marker.position)
+                    point.x >= 0f && point.x < mapView.width.toFloat() &&
+                        point.y >= 0f && point.y < mapView.height.toFloat()
+                }
                 val controlRendered = activeMap.queryRenderedFeatures(
                     RectF(0f, 0f, mapView.width.toFloat(), mapView.height.toFloat()),
                     "meshtop-control-point"
                 ).size
-                renderDiagnostics = "Rendered points: $rendered · control: $controlRendered · zoom ${"%.1f".format(camera.zoom)}" +
+                renderDiagnostics = "Annotations: ${markers.size} · in viewport: $inViewport · control: $controlRendered · zoom ${"%.1f".format(camera.zoom)}" +
                     (target?.let { "\nCamera: ${"%.4f".format(it.latitude)}, ${"%.4f".format(it.longitude)}" } ?: "")
             }
             activeMap.addOnCameraIdleListener(listener)
@@ -236,35 +232,16 @@ fun LiveMapScreen(vm: RadioViewModel) {
 
     LaunchedEffect(map, styleReady, nodes) {
         if (!styleReady) return@LaunchedEffect
-        val style = map?.style ?: return@LaunchedEffect
-        val features = nodes.map { node ->
-            Feature.fromGeometry(Point.fromLngLat(node.longitude, node.latitude)).apply {
-                addStringProperty("name", node.name)
-                addNumberProperty("type", node.type)
-            }
+        val activeMap = map ?: return@LaunchedEffect
+        // This screen owns all native annotations; the control is a separate style layer.
+        activeMap.markers.toList().forEach { activeMap.removeMarker(it) }
+        nodes.forEach { node ->
+            activeMap.addMarker(
+                MarkerOptions()
+                    .position(LatLng(node.latitude, node.longitude))
+                    .title(node.name)
+            )
         }
-        // Remove dependent layers before removing their source.
-        if (style.getLayer("meshtop-node-labels") != null) style.removeLayer("meshtop-node-labels")
-        if (style.getLayer("meshtop-node-points") != null) style.removeLayer("meshtop-node-points")
-        if (style.getSourceAs<GeoJsonSource>(NODE_SOURCE) != null) style.removeSource(NODE_SOURCE)
-        style.addSource(GeoJsonSource(NODE_SOURCE, FeatureCollection.fromFeatures(features)))
-        style.addLayer(
-                    CircleLayer("meshtop-node-points", NODE_SOURCE).withProperties(
-                        circleRadius(12f),
-                        circleColor("#FF3030"),
-                        circleStrokeColor("#FFFFFF"),
-                        circleStrokeWidth(3f)
-                    )
-                )
-        style.addLayer(
-                    SymbolLayer("meshtop-node-labels", NODE_SOURCE).withProperties(
-                        textField("{name}"),
-                        textSize(10f),
-                        textColor("#F2F6F7"),
-                        textHaloColor("#101619"),
-                        textHaloWidth(1.2f)
-                    )
-                )
         nodeUpdates++
     }
 
@@ -281,25 +258,15 @@ fun LiveMapScreen(vm: RadioViewModel) {
 
     LaunchedEffect(map, styleReady, nodes, showCoordinates, nodeUpdates) {
         if (!styleReady) return@LaunchedEffect
-        val currentStyle = map?.style ?: return@LaunchedEffect
-        val nodeFeatures = nodes.map { node ->
-            Feature.fromGeometry(Point.fromLngLat(node.longitude, node.latitude)).apply {
-                addStringProperty("name", node.name)
-                addNumberProperty("type", node.type)
-            }
-        }
-        val nodeSource = currentStyle.getSourceAs<GeoJsonSource>(NODE_SOURCE)
-        val pointLayerPresent = currentStyle.getLayer("meshtop-node-points") != null
-        val labelLayerPresent = currentStyle.getLayer("meshtop-node-labels") != null
-        val camera = map?.cameraPosition
+        val activeMap = map ?: return@LaunchedEffect
+        val camera = activeMap.cameraPosition
         mapDiagnostics = buildString {
-            append("Node features: ${nodeFeatures.size} · source: ${if (nodeSource != null) "OK" else "MISSING"}")
-            append(" · point layer: ${if (pointLayerPresent) "OK" else "MISSING"}")
-            append(" · labels: ${if (labelLayerPresent) "OK" else "MISSING"}")
-            if (showCoordinates && nodeFeatures.isNotEmpty()) {
-                append("\nFeature coordinates:")
+            append("Native markers: ${activeMap.markers.size} / ${nodes.size}")
+            if (showCoordinates && nodes.isNotEmpty()) {
+                append("\nNode coordinates and projected pixels:")
                 nodes.forEach { node ->
-                    append("\n${node.name}: ${"%.5f".format(node.latitude)}, ${"%.5f".format(node.longitude)}")
+                    val point = activeMap.projection.toScreenLocation(LatLng(node.latitude, node.longitude))
+                    append("\n${node.name}: ${"%.5f".format(node.latitude)}, ${"%.5f".format(node.longitude)} · px ${point.x.toInt()}, ${point.y.toInt()}")
                 }
             }
             val cameraTarget = camera?.target
@@ -337,7 +304,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
             modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
         ) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                Text("LIVE RADIO MAP · 0.3.3-14", color = MapTeal, fontSize = 11.sp)
+                Text("LIVE RADIO MAP · 0.3.3-15", color = MapTeal, fontSize = 11.sp)
                 Text(
                     "${nodes.size} located nodes  ·  ${paths.size} resolved packet paths  ·  ${snapshot.heardPackets.size} heard packets",
                     color = Color.White,
@@ -350,7 +317,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 )
                 Text(mapDiagnostics, color = MapMuted, fontSize = 9.sp)
                 Text(renderDiagnostics, color = MapMuted, fontSize = 9.sp)
-                Text("Node source recreations: $nodeUpdates", color = MapMuted, fontSize = 9.sp)
+                Text("Annotation refreshes: $nodeUpdates", color = MapMuted, fontSize = 9.sp)
                 Text(if (showCoordinates) "Hide coordinates" else "Show coordinates",
                     color = MapTeal, fontSize = 11.sp,
                     modifier = Modifier.clickable { showCoordinates = !showCoordinates }.padding(vertical = 4.dp))
