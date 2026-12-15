@@ -1,13 +1,17 @@
 package org.meshtop.android.ui.screens
 
+import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -16,9 +20,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
 import java.text.DateFormat
 import java.util.Date
 
@@ -28,10 +35,16 @@ private val FeedMuted = Color(0xFFB0C0C4)
 
 @Composable
 fun PacketFeedScreen(vm: RadioViewModel) {
+    val context = LocalContext.current
     val snapshot by vm.snapshot.collectAsState()
+    val transport by vm.transportState.collectAsState()
+    val parseError by vm.snapshotParseError.collectAsState()
+    val protocolEvents by vm.protocolEvents.collectAsState()
     val packets = remember(snapshot.heardPackets) {
         snapshot.heardPackets.sortedByDescending { it.receivedAt }
     }
+    val advertPackets = packets.filter { it.type == 0x04 }
+    val locatedAdverts = advertPackets.filter { it.hasLocation }
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -43,6 +56,31 @@ fun PacketFeedScreen(vm: RadioViewModel) {
             color = FeedMuted,
             fontSize = 11.sp
         )
+        Text(
+            "Adverts: ${advertPackets.size} · with coordinates: ${locatedAdverts.size}",
+            color = if (locatedAdverts.isEmpty() && advertPackets.isNotEmpty()) Color(0xFFFFC078) else FeedMuted,
+            fontSize = 11.sp
+        )
+        Button(
+            onClick = {
+                val export = buildPacketFeedDebugExport(
+                    snapshot = snapshot,
+                    transport = transport,
+                    parseError = parseError,
+                    protocolEvents = protocolEvents
+                )
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_SUBJECT, "MESHTop radio debug export")
+                    putExtra(Intent.EXTRA_TEXT, export)
+                }
+                context.startActivity(Intent.createChooser(intent, "Export MESHTop debug data"))
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF34434A), contentColor = Color.White)
+        ) {
+            Text("EXPORT DEBUG DATA", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
         if (packets.isEmpty()) {
             Surface(color = FeedPanel, shape = RoundedCornerShape(10.dp)) {
                 Text(
@@ -75,6 +113,15 @@ fun PacketFeedScreen(vm: RadioViewModel) {
                                 Text(if (packet.flood) "FLOOD" else "DIRECT ROUTE", color = FeedMuted, fontSize = 9.sp)
                             }
                             if (identity.isNotBlank()) Text(identity, color = Color.White, fontSize = 12.sp)
+                            if (packet.type == 0x04) {
+                                Text(
+                                    if (packet.hasLocation) "Location: ${"%.6f".format(packet.latitude)}, ${"%.6f".format(packet.longitude)}"
+                                    else "Location: not present in decoded advert",
+                                    color = if (packet.hasLocation) FeedTeal else Color(0xFFFFC078),
+                                    fontSize = 10.sp
+                                )
+                                Text("Role: ${packet.role} · Key: ${packet.key.take(12)}", color = FeedMuted, fontSize = 9.sp)
+                            }
                             if (packet.channel.isNotBlank()) Text("#${packet.channel}", color = FeedMuted, fontSize = 10.sp)
                             Text("Hops: $hopText", color = FeedMuted, fontSize = 10.sp)
                             Text(
@@ -88,4 +135,86 @@ fun PacketFeedScreen(vm: RadioViewModel) {
             }
         }
     }
+}
+
+private fun buildPacketFeedDebugExport(
+    snapshot: RadioSnapshot,
+    transport: String,
+    parseError: String,
+    protocolEvents: List<String>
+): String {
+    val adverts = snapshot.heardPackets.filter { it.type == 0x04 }
+    val packetsJson = JSONArray()
+    snapshot.heardPackets.sortedByDescending { it.receivedAt }.forEach { packet ->
+        packetsJson.put(JSONObject().apply {
+            put("receivedAt", packet.receivedAt)
+            put("type", packet.type)
+            put("typeName", when (packet.type) {
+                0x04 -> "ADVERT"
+                0x05 -> "CHANNEL_MESSAGE"
+                0x02 -> "DIRECT_MESSAGE"
+                0x09 -> "TRACE"
+                else -> "UNKNOWN"
+            })
+            put("flood", packet.flood)
+            put("hops", JSONArray(packet.hops))
+            put("snr", packet.snr)
+            put("rssi", packet.rssi)
+            put("packetId", packet.id)
+            put("advertKeyPrefix", packet.key.take(12))
+            put("advertName", packet.name)
+            put("advertRole", packet.role)
+            put("hasLocation", packet.hasLocation)
+            if (packet.hasLocation) {
+                put("latitude", packet.latitude)
+                put("longitude", packet.longitude)
+            }
+            put("channel", packet.channel)
+            put("sender", packet.sender)
+            put("sourceHash", packet.sourceHash)
+        })
+    }
+    val contactsJson = JSONArray()
+    snapshot.contacts.forEach { contact ->
+        contactsJson.put(JSONObject().apply {
+            put("keyPrefix", contact.key.take(12))
+            put("name", contact.name)
+            put("type", contact.type)
+            put("hasLocation", contact.hasLocation)
+            if (contact.hasLocation) {
+                put("latitude", contact.latitude)
+                put("longitude", contact.longitude)
+            }
+            put("pathLength", contact.pathLen)
+            put("lastAdvert", contact.lastAdvert)
+        })
+    }
+    return JSONObject().apply {
+        put("format", "MESHTop-debug-export")
+        put("schemaVersion", 1)
+        put("exportedAt", System.currentTimeMillis())
+        put("appVersion", "0.3.3-phase5")
+        put("transport", transport)
+        put("snapshotParseError", parseError)
+        put("radio", JSONObject().apply {
+            put("state", snapshot.stateName)
+            put("status", snapshot.status)
+            put("deviceName", snapshot.deviceName)
+            put("advertisedName", snapshot.selfName)
+            put("firmware", snapshot.firmware)
+            put("batteryMv", snapshot.batteryMv)
+        })
+        put("counts", JSONObject().apply {
+            put("packets", snapshot.heardPackets.size)
+            put("adverts", adverts.size)
+            put("advertsWithCoordinates", adverts.count { it.hasLocation })
+            put("contacts", snapshot.contacts.size)
+            put("contactsWithCoordinates", snapshot.contacts.count { it.hasLocation })
+            put("channels", snapshot.channels.size)
+            put("conversations", snapshot.conversations.size)
+        })
+        put("packets", packetsJson)
+        put("contacts", contactsJson)
+        put("protocolEvents", JSONArray(protocolEvents.takeLast(120)))
+    }.toString(2)
 }
