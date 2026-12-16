@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.3.3 Phase 5 (live radio map and packet visualisation).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-24 (offline raster map packs).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -23,7 +23,19 @@ The release build must be signed by the project owner before distribution. The r
 ## MeshCore radio
 The app targets MeshCore Companion Radio BLE firmware using the Nordic UART service. The UUIDs and protocol implementation are imported from the upstream project. The Android BLE layer transports complete notification/write frames to the upstream C++ `st::Companion` implementation through JNI.
 
-The app discovers MeshCore radios, connects over Nordic UART, completes the companion handshake, and supports direct and channel messaging. The 0.3.3 Phase 5 increment adds a MapLibre live map for geolocated radio contacts and adverts, plus a local feed of packet metadata reported by the companion radio. Packet paths are drawn only when every hop resolves unambiguously to a geolocated contact. The current basemap is online; offline PMTiles and CoreScope integration remain future increments.
+The app discovers MeshCore radios, connects over Nordic UART, completes the companion handshake, and supports direct and channel messaging. The MapLibre live map displays geolocated contacts and adverts, a local packet feed, saved node locations, and complete or partial routes using only adjacent resolved hops. CoreScope remains a future increment.
+
+## Offline maps (0.4.0-24)
+
+MAP → Basemap → Import PMTiles accepts local **raster PMTiles v3** archives (PNG, JPEG or WebP, 256 px tiles, up to 2 GiB per archive). This includes the PNG packs created by the original [MESHTop map pack maker](https://github.com/HamRadioDude/MESHTop/tree/main/tools/mappack). Vector PMTiles, MBTiles and simultaneous mosaicking of several packs are not included in this increment.
+
+1. Zoom to an area in MAP and use Basemap → Copy visible-region command, or choose an area in the original PC tool. The copied command selects a bounded zoom range; it does not start a network transfer. Run it in the original repository's `tools/mappack` folder after preparing the tool; adding `--dry-run` previews the tile count.
+2. Copy the resulting `.pmtiles` file to the phone; choose Import PMTiles using Android's document picker.
+3. Select **Use map**. The app makes a private, persistent copy and fits to the pack's coverage. One pack is active at a time.
+4. With mobile data/Wi-Fi disabled and Bluetooth left on, the local style loads without network resources. Markers, routes and labels remain independent of the basemap. Outside coverage the background is blank; no online tile requests are made in offline mode.
+5. Switch to online or radio-only before deleting a pack. Deletion removes the private copy, not the original document or node/message history.
+
+Online mapping remains available. If the online style fails or does not load within 12 seconds, radio-only mode preserves the overlay. Use Basemap to retry or select a local pack. Online style success does not guarantee every tile is cached.
 
 ## Protocol regression test
 On a host with a C++20 compiler:
@@ -37,7 +49,7 @@ This runs the upstream fake-radio protocol regression test. It does not replace 
 ## Project notes
 - `docs/REPOSITORY_AUDIT.md`: source findings and validation record.
 - `docs/IMPLEMENTATION_PLAN.md`: current state and remaining work.
-- MapLibre Native Android renders the map; OpenFreeMap Fiord is the current online style. The style supplies its map attribution.
+- MapLibre Native Android renders the map; OpenFreeMap Fiord is the current online style. The online style supplies its map attribution; local packs display attribution from their metadata.
 - `LICENSE`: upstream MIT licence.
 - `CREDITS-UPSTREAM.md`: upstream third-party credits and licence inventory.
 - `UPSTREAM_NOTICES.md`: project-specific reuse notes.
