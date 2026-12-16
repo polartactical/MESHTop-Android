@@ -76,6 +76,8 @@ import org.maplibre.geojson.FeatureCollection
 import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import org.meshtop.android.BuildConfig
+import java.text.DateFormat
+import java.util.Date
 
 private const val MAP_STYLE = "https://tiles.openfreemap.org/styles/fiord"
 private const val PATH_SOURCE = "meshtop-heard-packet-paths"
@@ -109,7 +111,9 @@ private data class MapNode(
     val longitude: Double,
     val role: NodeRole,
     val favorite: Boolean,
-    val origin: String
+    val origin: String,
+    val cached: Boolean,
+    val locationAt: Long
 )
 
 private data class MapPacketPath(
@@ -120,6 +124,7 @@ private data class MapPacketPath(
 @Composable
 fun LiveMapScreen(vm: RadioViewModel) {
     val snapshot by vm.snapshot.collectAsState()
+    val archive by vm.nodeArchive.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -145,43 +150,38 @@ fun LiveMapScreen(vm: RadioViewModel) {
         mutableStateOf(mapPrefs.getBoolean("show_node_names", false))
     }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var storageOpen by rememberSaveable { mutableStateOf(false) }
     // Keep an explicit search focus through subsequent live adverts until Fit visible is tapped.
     var searchFocused by remember { mutableStateOf(false) }
 
-    val nodes = remember(snapshot.contacts, snapshot.heardPackets, favoriteOverrides) {
-        val contactsByKey = snapshot.contacts.associateBy { it.key.lowercase() }
-        val byKey = linkedMapOf<String, MapNode>()
-        snapshot.contacts.forEach { contact ->
-            if (contact.key.isNotBlank() && contact.hasLocation &&
-                validCoordinate(contact.latitude, contact.longitude)
-            ) {
-                val key = contact.key.lowercase()
-                byKey[key] = MapNode(
-                    key, contact.name.ifBlank { key.take(8) },
-                    contact.latitude, contact.longitude, NodeRole.fromType(contact.type),
-                    favoriteOverrides[key] ?: contact.favorite, "Contact"
-                )
-            }
+    val currentRecords = remember(snapshot.stateName, snapshot.contacts, snapshot.heardPackets) {
+        locatedNodesFromSnapshot(snapshot)
+    }
+    val nodes = remember(currentRecords, archive.nodes, favoriteOverrides, snapshot.stateName, snapshot.contacts) {
+        val currentByKey = currentRecords.associateBy { it.key }
+        val contactsByKey = if (snapshot.stateName == "Connected") {
+            snapshot.contacts.associateBy { it.key.trim().lowercase() }
+        } else emptyMap()
+        val byKey = archive.nodes.associateBy { it.key }.toMutableMap()
+        currentRecords.forEach { record ->
+            val previous = byKey[record.key]
+            byKey[record.key] = if (previous == null) record else mergeLocatedNode(previous, record)
         }
-        snapshot.heardPackets.forEach { packet ->
-            if (packet.type == 0x04 && packet.hasLocation &&
-                packet.key.isNotBlank() && validCoordinate(packet.latitude, packet.longitude)
-            ) {
-                val key = packet.key.lowercase()
-                val contact = contactsByKey[key]
-                val contactRole = contact?.let { NodeRole.fromType(it.type) }
-                val role = contactRole?.takeUnless { it == NodeRole.UNKNOWN }
-                    ?: NodeRole.fromType(packet.role)
-                byKey.putIfAbsent(
-                    key,
-                    MapNode(key, contact?.name?.takeIf { it.isNotBlank() }
-                        ?: packet.name.ifBlank { key.take(8) },
-                        packet.latitude, packet.longitude, role,
-                        favoriteOverrides[key] ?: contact?.favorite ?: false, "Advert")
-                )
-            }
+        byKey.values.sortedBy { it.key }.map { record ->
+            val current = currentByKey[record.key]
+            // "Current" means the connected radio reports these coordinates, not
+            // necessarily that the node transmitted recently. A newer saved location
+            // or any location missing from the radio is explicitly marked cached.
+            val cached = current == null ||
+                current.latitude != record.latitude || current.longitude != record.longitude
+            MapNode(
+                record.key, record.name.ifBlank { record.key.take(8) },
+                record.latitude, record.longitude, NodeRole.fromType(record.role),
+                favoriteOverrides[record.key] ?: contactsByKey[record.key]?.favorite
+                    ?: record.radioFavorite ?: false,
+                record.source, cached, record.locationAt
+            )
         }
-        byKey.values.toList()
     }
 
     val visibleNodes = remember(nodes, showNodes, showRepeaters, showRooms, favoritesOnly) {
@@ -198,14 +198,19 @@ fun LiveMapScreen(vm: RadioViewModel) {
     // Flood paths store repeater key hashes, sender-side first. A one-hop packet still
     // describes a drawable route when its advertised sender has a known location:
     // sender -> repeater. Never guess when a hop hash is missing or ambiguous.
-    val packetsWithHops = remember(snapshot.heardPackets) {
-        snapshot.heardPackets.count { it.flood && it.hops.isNotEmpty() }
+    val packetsWithHops = remember(snapshot.stateName, snapshot.heardPackets) {
+        if (snapshot.stateName == "Connected") {
+            snapshot.heardPackets.count { it.flood && it.hops.isNotEmpty() }
+        } else 0
     }
-    val paths = remember(snapshot.heardPackets, nodes) {
+    // Stored coordinates are not evidence of a current route. Keep the path
+    // resolver restricted to the connected radio's current snapshot.
+    val paths = remember(snapshot.stateName, snapshot.heardPackets, currentRecords) {
+        if (snapshot.stateName != "Connected") return@remember emptyList<MapPacketPath>()
         snapshot.heardPackets.mapNotNull { packet ->
             if (!packet.flood || packet.hops.isEmpty()) return@mapNotNull null
             val resolvedHops = packet.hops.map { hop ->
-                nodes.filter { it.key.startsWith(hop, ignoreCase = true) }
+                currentRecords.filter { it.key.startsWith(hop, ignoreCase = true) }
             }
             if (resolvedHops.any { it.size != 1 }) return@mapNotNull null
 
@@ -213,7 +218,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 // Advert packets identify the originating node; include it before the
                 // sender-side-first repeater hashes when that node is geolocated.
                 if (packet.key.isNotBlank()) {
-                    nodes.firstOrNull { it.key.equals(packet.key, ignoreCase = true) }?.let { sender ->
+                    currentRecords.firstOrNull { it.key.equals(packet.key, ignoreCase = true) }?.let { sender ->
                         add(LatLng(sender.latitude, sender.longitude))
                     }
                 }
@@ -242,8 +247,10 @@ fun LiveMapScreen(vm: RadioViewModel) {
     // Reuse each icon variant across all markers to avoid allocating a bitmap per node.
     val markerIcons = remember(mapView) {
         NodeRole.values().flatMap { role ->
-            listOf(false, true).map { favorite ->
-                (role to favorite) to createNodeIcon(context, role, favorite)
+            listOf(false, true).flatMap { favorite ->
+                listOf(false, true).map { cached ->
+                    Triple(role, favorite, cached) to createNodeIcon(context, role, favorite, cached)
+                }
             }
         }.toMap()
     }
@@ -310,18 +317,22 @@ fun LiveMapScreen(vm: RadioViewModel) {
         nodes.sortedBy { it.key }.joinToString("|") { "${it.key}:${it.latitude}:${it.longitude}" }
     }
 
-    LaunchedEffect(map, styleReady, visibleNodes, markerIcons) {
+    // A new timestamp/source alone does not require a native annotation refresh.
+    val markerNodes = remember(visibleNodes) {
+        visibleNodes.map { it.copy(locationAt = 0L, origin = "") }
+    }
+    LaunchedEffect(map, styleReady, markerNodes, markerIcons) {
         if (!styleReady) return@LaunchedEffect
         val activeMap = map ?: return@LaunchedEffect
         // Keep the native annotation path that made real nodes visible in PR #15.
         activeMap.markers.toList().forEach { activeMap.removeMarker(it) }
         val keys = mutableMapOf<Long, String>()
-        visibleNodes.forEach { node ->
+        markerNodes.forEach { node ->
             val marker = activeMap.addMarker(
                 MarkerOptions()
                     .position(LatLng(node.latitude, node.longitude))
                     .title(node.name)
-                    .icon(markerIcons.getValue(node.role to node.favorite))
+                    .icon(markerIcons.getValue(Triple(node.role, node.favorite, node.cached)))
             )
             keys[marker.id] = node.key
         }
@@ -409,6 +420,11 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     fontSize = 12.sp
                 )
                 Text(
+                    "${nodes.count { !it.cached }} current radio · ${nodes.count { it.cached }} cached · ${archive.nodes.size} saved",
+                    color = MapMuted,
+                    fontSize = 11.sp
+                )
+                Text(
                     if (snapshot.stateName == "Connected") "RADIO CONNECTED" else "RADIO DISCONNECTED",
                     color = MapMuted,
                     fontSize = 9.sp
@@ -435,11 +451,22 @@ fun LiveMapScreen(vm: RadioViewModel) {
                         }
                     ) { Text("Fit visible", color = if (styleReady && visibleNodes.isNotEmpty()) MapTeal else MapMuted, fontSize = 12.sp) }
                 }
-                Text(
-                    if (showDiagnostics) "Hide diagnostics ▲" else "Show diagnostics ▼",
-                    color = MapTeal, fontSize = 11.sp,
-                    modifier = Modifier.clickable { showDiagnostics = !showDiagnostics }.padding(vertical = 6.dp)
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Text(
+                        if (showDiagnostics) "Hide diagnostics ▲" else "Show diagnostics ▼",
+                        color = MapTeal, fontSize = 11.sp,
+                        modifier = Modifier.clickable { showDiagnostics = !showDiagnostics }.padding(vertical = 6.dp)
+                    )
+                    Text(
+                        "Storage",
+                        color = MapTeal, fontSize = 11.sp,
+                        modifier = Modifier.clickable { storageOpen = true }.padding(vertical = 6.dp)
+                    )
+                }
+                if (archive.loading) {
+                    Text("Loading saved nodes…", color = MapMuted, fontSize = 10.sp)
+                }
+                archive.error?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 10.sp) }
                 if (showDiagnostics) {
                     Column(Modifier.heightIn(max = 150.dp).verticalScroll(rememberScrollState())) {
                         Text(
@@ -475,7 +502,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     MapFilter("Room servers", NodeRole.ROOM.glyph, NodeRole.ROOM.color, showRooms) { showRooms = !showRooms }
                     MapFilter("Favorites only", "★", FAVORITE_COLOR, favoritesOnly) { favoritesOnly = !favoritesOnly }
                 }
-                Text("★ keeps its role letter · ? unknown role", color = MapMuted, fontSize = 9.sp,
+                Text("C cached location · ★ favorite · ? unknown", color = MapMuted, fontSize = 9.sp,
                     modifier = Modifier.padding(bottom = 4.dp))
             }
         }
@@ -487,7 +514,8 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 modifier = Modifier.align(Alignment.Center).padding(24.dp)
             ) {
                 Text(
-                    "No node coordinates received yet. The map will populate as the connected radio reports geolocated contacts or hears adverts containing location data.",
+                    if (archive.loading) "Loading stored map nodes…"
+                    else "No stored or current node coordinates. Connect a radio to populate the map from geolocated contacts and adverts.",
                     color = Color.White,
                     fontSize = 12.sp,
                     modifier = Modifier.padding(16.dp)
@@ -507,6 +535,39 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 )
             }
         }
+    }
+
+    if (storageOpen) {
+        AlertDialog(
+            onDismissRequest = { storageOpen = false },
+            containerColor = Color(0xFF192328),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = { Text("Stored map nodes") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("${archive.nodes.size} saved locations on this device.")
+                    Text(
+                        "Clearing deletes saved locations only. Nodes currently reported by the connected radio remain on the map. New or changed observations can be saved again. Map favorites and chat history are kept.",
+                        color = MapMuted, fontSize = 12.sp
+                    )
+                    if (archive.loading || archive.clearing) {
+                        Text(if (archive.clearing) "Clearing…" else "Loading…", color = MapMuted)
+                    }
+                    archive.error?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 12.sp) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = !archive.loading && !archive.clearing &&
+                        (archive.nodes.isNotEmpty() || archive.error != null),
+                    onClick = vm::clearStoredNodes
+                ) { Text("Clear stored nodes", color = Color(0xFFFFB4AB)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { storageOpen = false }) { Text("Close", color = MapTeal) }
+            }
+        )
     }
 
     if (searchOpen) {
@@ -545,7 +606,14 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     Text(node.role.title + if (node.favorite) " · ★ Favorite" else "")
                     Text("Coordinates: ${"%.5f".format(node.latitude)}, ${"%.5f".format(node.longitude)}")
                     Text("Public key: ${node.key.take(12)}${if (node.key.length > 12) "…" else ""}")
+                    Text(if (node.cached) "Cached · last known location" else "Current radio location", color = MapMuted)
                     Text("Location source: ${node.origin}", color = MapMuted)
+                    if (node.locationAt > 0L) {
+                        Text("Location timestamp: ${DateFormat.getDateTimeInstance().format(Date(node.locationAt))}",
+                            color = MapMuted, fontSize = 11.sp)
+                    } else {
+                        Text("Location timestamp: unknown", color = MapMuted, fontSize = 11.sp)
+                    }
                     Text("Map favorites are saved on this device.", color = MapMuted, fontSize = 11.sp)
                 }
             },
@@ -662,7 +730,7 @@ private fun NodeSearchDialog(
                                 Text(node.name, color = Color.White, fontSize = 14.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    "${node.role.title}${if (node.favorite) " · ★" else ""} · ${node.key.take(12)}",
+                                    "${node.role.title}${if (node.favorite) " · ★" else ""} · ${if (node.cached) "Cached" else "Current"} · ${node.key.take(12)}",
                                     color = MapMuted, fontSize = 11.sp
                                 )
                             }
@@ -782,7 +850,7 @@ private fun MapFilter(label: String, glyph: String, color: String, selected: Boo
     )
 }
 
-private fun createNodeIcon(context: Context, role: NodeRole, favorite: Boolean): Icon {
+private fun createNodeIcon(context: Context, role: NodeRole, favorite: Boolean, cached: Boolean): Icon {
     val density = context.resources.displayMetrics.density
     val bitmap = Bitmap.createBitmap(
         (36 * density).toInt().coerceAtLeast(1),
@@ -819,10 +887,16 @@ private fun createNodeIcon(context: Context, role: NodeRole, favorite: Boolean):
         paint.textSize = 10f
         canvas.drawText("★", 29f, 10.5f, paint)
     }
+    if (cached) {
+        // Keep the original role color and letter, even for cached favorites.
+        paint.color = AndroidColor.WHITE
+        canvas.drawCircle(7f, 7f, 6.5f, paint)
+        paint.color = AndroidColor.parseColor("#596B79")
+        canvas.drawCircle(7f, 7f, 5.5f, paint)
+        paint.color = AndroidColor.WHITE
+        paint.textSize = 8f
+        canvas.drawText("C", 7f, 9.8f, paint)
+    }
     return IconFactory.getInstance(context).fromBitmap(bitmap)
 }
 
-private fun validCoordinate(latitude: Double, longitude: Double): Boolean =
-    latitude.isFinite() && longitude.isFinite() &&
-        latitude in -90.0..90.0 && longitude in -180.0..180.0 &&
-        !(latitude == 0.0 && longitude == 0.0)

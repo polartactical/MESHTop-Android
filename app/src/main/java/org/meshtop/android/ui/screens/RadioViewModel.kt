@@ -4,14 +4,22 @@ import android.app.Application
 import android.bluetooth.BluetoothManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.meshtop.android.ble.BleScanner
 import org.meshtop.android.ble.BleDiagnostics
@@ -71,6 +79,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val _bleDiagnostics = MutableStateFlow(BleDiagnostics())
     val bleDiagnostics: StateFlow<BleDiagnostics> = _bleDiagnostics.asStateFlow()
     val snapshot: StateFlow<RadioSnapshot> = _snapshot.asStateFlow()
+    private val nodeStore = NodeArchiveStore(app.applicationContext)
+    private val nodeStoreMutex = Mutex()
+    private val _nodeArchive = MutableStateFlow(NodeArchiveState())
+    val nodeArchive: StateFlow<NodeArchiveState> = _nodeArchive.asStateFlow()
+    // Only re-save an observation when its actual data changes, not on each 40 ms pump.
+    private var lastNodeObservations = emptyMap<String, LocatedNodeRecord>()
     private var pumpStarted = false
     private var lastHistorySignature = ""
     private var historyLoadedForRadio = ""
@@ -97,6 +111,67 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             _transportState.value = reason
         },
     )
+
+    init {
+        viewModelScope.launch {
+            nodeStoreMutex.withLock {
+                try {
+                    val saved = withContext(Dispatchers.IO) { nodeStore.load() }
+                    _nodeArchive.value = NodeArchiveState(nodes = saved, loading = false)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    _nodeArchive.value = NodeArchiveState(loading = false,
+                        error = "Could not load saved nodes: ${error.javaClass.simpleName}")
+                }
+            }
+
+            // The ViewModel stays active when the feed/contacts/settings are open.
+            // Re-read the latest snapshot under this mutex to serialize with a user clear.
+            snapshot.map { locatedNodesFromSnapshot(it) }.distinctUntilChanged().collect {
+                nodeStoreMutex.withLock {
+                    val observations = locatedNodesFromSnapshot(snapshot.value).associateBy { it.key }
+                    val changed = observations.values.filter { lastNodeObservations[it.key] != it }
+                    if (changed.isNotEmpty()) {
+                        try {
+                            val saved = withContext(Dispatchers.IO) { nodeStore.record(changed) }
+                            _nodeArchive.value = NodeArchiveState(nodes = saved, loading = false)
+                            lastNodeObservations = observations
+                        } catch (error: CancellationException) {
+                            throw error
+                        } catch (error: Exception) {
+                            _nodeArchive.value = _nodeArchive.value.copy(
+                                error = "Could not save nodes: ${error.javaClass.simpleName}"
+                            )
+                        }
+                    } else {
+                        lastNodeObservations = observations
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearStoredNodes() {
+        viewModelScope.launch {
+            nodeStoreMutex.withLock {
+                _nodeArchive.value = _nodeArchive.value.copy(clearing = true, error = null)
+                try {
+                    // Do not immediately repopulate from the exact snapshot just cleared.
+                    // A subsequent changed observation or new radio session can be saved.
+                    val currentObservations = locatedNodesFromSnapshot(snapshot.value).associateBy { it.key }
+                    withContext(Dispatchers.IO) { nodeStore.clear() }
+                    lastNodeObservations = currentObservations
+                    _nodeArchive.value = NodeArchiveState(loading = false)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    _nodeArchive.value = _nodeArchive.value.copy(clearing = false,
+                        error = "Could not clear stored nodes: ${error.javaClass.simpleName}")
+                }
+            }
+        }
+    }
 
     fun startScan() { scanner.start() }
     fun stopScan() { scanner.stop() }
