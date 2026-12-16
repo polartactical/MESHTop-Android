@@ -274,20 +274,27 @@ private fun RadioScreen(vm: RadioViewModel) {
     val transport by vm.transportState.collectAsState()
     val snapshot by vm.snapshot.collectAsState()
     var selectedConversationId by remember { mutableStateOf<String?>(null) }
-    var selectedRepeaterKey by remember { mutableStateOf<String?>(null) }
+    var selectedContactKey by remember { mutableStateOf<String?>(null) }
     val selectedConversation = snapshot.conversations.firstOrNull { it.id == selectedConversationId }
-    val selectedRepeater = snapshot.contacts.firstOrNull { it.key == selectedRepeaterKey }
+    val selectedContact = snapshot.contacts.firstOrNull { it.key == selectedContactKey }
 
-    if (selectedRepeater != null) {
-        RepeaterScreen(
-            contact = selectedRepeater,
+    if (selectedContact != null) {
+        ContactDetailsScreen(
+            contact = selectedContact,
             connected = snapshot.stateName == "Connected",
             vm = vm,
-            onBack = { selectedRepeaterKey = null }
+            onBack = { selectedContactKey = null },
+            onChat = {
+                val id = vm.openDirectMessage(selectedContact.key)
+                if (id.isNotBlank()) {
+                    selectedContactKey = null
+                    selectedConversationId = id
+                }
+            }
         )
         return
     }
-    if (selectedRepeaterKey != null && selectedRepeater == null) selectedRepeaterKey = null
+    if (selectedContactKey != null && selectedContact == null) selectedContactKey = null
 
     if (selectedConversation != null) {
         ConversationScreen(
@@ -360,25 +367,38 @@ private fun RadioScreen(vm: RadioViewModel) {
                 item { SectionLabel("CONTACTS · ${snapshot.contacts.size}") }
                 items(snapshot.contacts, key = { it.key }) { contact ->
                     val canChat = contact.type == 1 && snapshot.stateName == "Connected"
-                    val isRepeater = contact.type == 2
                     Surface(
-                        color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth().clickable(enabled = snapshot.stateName == "Connected" && (canChat || isRepeater)) {
-                            if (isRepeater) selectedRepeaterKey = contact.key
-                            else {
-                                val id = vm.openDirectMessage(contact.key)
-                                if (id.isNotBlank()) selectedConversationId = id
-                            }
-                        }
+                        color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (isRepeater) Icons.Default.Router else Icons.Default.Person, null, tint = if (canChat || isRepeater) Teal else Muted)
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(contact.name.ifBlank { contact.key.take(12) }, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text("${contact.key.take(16)} · type ${contact.type}${if (contact.favorite) " · favourite" else ""}", color = Muted, fontSize = 10.sp)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Preserve the existing one-tap chat action for companion nodes.
+                            // Other roles open their contact details rather than a conversation.
+                            Row(
+                                Modifier.weight(1f).clickable {
+                                    if (canChat) {
+                                        val id = vm.openDirectMessage(contact.key)
+                                        if (id.isNotBlank()) selectedConversationId = id
+                                    } else {
+                                        selectedContactKey = contact.key
+                                    }
+                                }.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(contactRoleIcon(contact.type), null, tint = Teal)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(contact.name.ifBlank { contact.key.take(12) }, color = Color.White,
+                                        fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                    Text("${contactRoleLabel(contact.type)} · ${contact.key.take(12)}${if (contact.favorite) " · favourite" else ""}",
+                                        color = Muted, fontSize = 10.sp)
+                                }
+                                if (canChat) Icon(Icons.Default.Chat, "Open direct message", tint = Teal)
                             }
-                            if (canChat) Icon(Icons.Default.Chat, null, tint = Teal)
-                            else if (isRepeater) Icon(Icons.Default.ChevronRight, null, tint = Teal)
+                            // A separate, visible affordance for all contact roles, including
+                            // companion nodes that normally open the conversation when tapped.
+                            TextButton(onClick = { selectedContactKey = contact.key }) {
+                                Text("Manage", color = Teal, fontSize = 11.sp)
+                            }
                         }
                     }
                 }
@@ -392,35 +412,58 @@ private fun RadioScreen(vm: RadioViewModel) {
     }
 }
 
+private fun contactRoleLabel(type: Int): String = when (type) {
+    1 -> "Node"
+    2 -> "Repeater"
+    3 -> "Room server"
+    4 -> "Sensor"
+    else -> "Contact (type $type)"
+}
+
+private fun contactRoleIcon(type: Int): androidx.compose.ui.graphics.vector.ImageVector = when (type) {
+    1 -> Icons.Default.Person
+    2 -> Icons.Default.Router
+    3 -> Icons.Default.Forum
+    4 -> Icons.Default.MonitorHeart
+    else -> Icons.Default.Person
+}
+
 @Composable
-private fun RepeaterScreen(
+private fun ContactDetailsScreen(
     contact: RadioContact,
     connected: Boolean,
     vm: RadioViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onChat: () -> Unit
 ) {
+    val role = contactRoleLabel(contact.type)
     var confirmRemove by remember(contact.key) { mutableStateOf(false) }
     var traceMessage by remember(contact.key) { mutableStateOf("") }
     val lastAdvert = remember(contact.lastAdvert) {
         if (contact.lastAdvert > 0) DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(contact.lastAdvert))
         else "Not reported"
     }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Teal) }
             Column(Modifier.weight(1f)) {
-                Text(contact.name.ifBlank { "Repeater" }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-                Text("REPEATER CONTACT", color = Teal, fontSize = 9.sp, letterSpacing = 1.sp)
+                Text(contact.name.ifBlank { role }, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                Text(role.uppercase(), color = Teal, fontSize = 9.sp, letterSpacing = 1.sp)
             }
-            Icon(Icons.Default.Router, null, tint = Teal, modifier = Modifier.size(26.dp))
+            Icon(contactRoleIcon(contact.type), null, tint = Teal, modifier = Modifier.size(26.dp))
         }
-        DiagnosticCard("REPEATER DETAILS", listOf(
+        DiagnosticCard("${role.uppercase()} DETAILS", listOf(
             "Public key" to contact.key,
             "Known route" to if (contact.pathLen < 0) "No saved route" else "${contact.pathLen} hop(s)",
             "Last advertisement" to lastAdvert,
             "Location" to if (contact.hasLocation) "${contact.latitude}, ${contact.longitude}" else "Not reported"
         ))
         Text("CONTACT MANAGEMENT", color = Teal, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+        if (contact.type == 1) {
+            Button(enabled = connected, onClick = onChat, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Chat, null); Spacer(Modifier.width(7.dp)); Text("Open direct message")
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedButton(enabled = connected, onClick = { vm.setFavorite(contact.key, !contact.favorite) }, modifier = Modifier.weight(1f)) {
                 Icon(if (contact.favorite) Icons.Default.Star else Icons.Default.StarBorder, null)
@@ -431,27 +474,42 @@ private fun RepeaterScreen(
                 Icon(Icons.Default.Share, null); Spacer(Modifier.width(5.dp)); Text("Share")
             }
         }
-        OutlinedButton(enabled = connected, onClick = { vm.resetPath(contact.key) }, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.Route, null); Spacer(Modifier.width(7.dp)); Text("Forget saved route")
+        // Keep the existing repeater diagnostics scoped to repeaters.
+        if (contact.type == 2) {
+            OutlinedButton(enabled = connected, onClick = { vm.resetPath(contact.key) }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Route, null); Spacer(Modifier.width(7.dp)); Text("Forget saved route")
+            }
+            Button(enabled = connected, onClick = {
+                traceMessage = if (vm.traceRoute(contact.key)) "Route trace requested. Check STATUS for protocol activity." else "Could not start route trace."
+            }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Default.Timeline, null); Spacer(Modifier.width(7.dp)); Text("Trace route")
+            }
+            if (traceMessage.isNotBlank()) Text(traceMessage, color = Muted, fontSize = 11.sp)
         }
-        Button(enabled = connected, onClick = {
-            traceMessage = if (vm.traceRoute(contact.key)) "Route trace requested. Check STATUS for protocol activity." else "Could not start route trace."
-        }, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Default.Timeline, null); Spacer(Modifier.width(7.dp)); Text("Trace route")
+        OutlinedButton(enabled = connected, onClick = { confirmRemove = true }, modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = Amber)) {
+            Icon(Icons.Default.DeleteOutline, null); Spacer(Modifier.width(7.dp)); Text("Remove from contacts")
         }
-        if (traceMessage.isNotBlank()) Text(traceMessage, color = Muted, fontSize = 11.sp)
-        OutlinedButton(enabled = connected, onClick = { confirmRemove = true }, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.outlinedButtonColors(contentColor = Amber)) {
-            Icon(Icons.Default.DeleteOutline, null); Spacer(Modifier.width(7.dp)); Text("Remove repeater from contacts")
-        }
-        Text("These actions update the connected radio's contact list. Route tracing is a diagnostic request and may not receive a reply if the repeater is offline or out of range.", color = Muted, fontSize = 10.sp)
+        Text(
+            if (!connected) "Connect the radio to manage this contact."
+            else if (contact.type == 2) "These actions update the connected radio's contact list. Route tracing may not receive a reply if the repeater is offline or out of range."
+            else "These actions update the connected radio's contact list.",
+            color = Muted, fontSize = 10.sp
+        )
     }
     if (confirmRemove) {
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
-            title = { Text("Remove repeater?") },
-            text = { Text("Remove ${contact.name.ifBlank { contact.key.take(12) }} from this radio's contacts and forget its saved map location and signal history? A new valid advert can rediscover it.") },
+            title = { Text("Remove contact?") },
+            text = {
+                Text("Remove ${contact.name.ifBlank { contact.key.take(12) }} ($role) from this radio's contacts and forget its saved map location and signal history? A new valid advert can rediscover it.")
+            },
             confirmButton = {
-                TextButton(onClick = { confirmRemove = false; vm.removeContact(contact.key); onBack() }) { Text("Remove", color = Amber) }
+                TextButton(enabled = connected, onClick = {
+                    confirmRemove = false
+                    vm.removeContact(contact.key)
+                    onBack()
+                }) { Text("Remove", color = Amber) }
             },
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } }
         )
