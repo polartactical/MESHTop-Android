@@ -31,7 +31,8 @@ struct NativeSession {
     bool changed = true;
     std::mutex eventMutex;
     std::deque<std::string> events;
-    struct HeardPacketRecord { st::HeardPkt packet; int64_t receivedAt = 0; };
+    uint64_t radioSession = 0;
+    struct HeardPacketRecord { st::HeardPkt packet; int64_t receivedAt = 0; uint64_t radioSession = 0; };
     std::mutex heardMutex;
     std::deque<HeardPacketRecord> heardPackets;
     std::deque<std::pair<std::string, int64_t>> contactRemovals;
@@ -84,7 +85,7 @@ struct NativeSession {
                 std::chrono::system_clock::now().time_since_epoch()).count();
             st::HeardPkt safePacket = packet;
             safePacket.text.clear();
-            heardPackets.push_back({std::move(safePacket), receivedAt});
+            heardPackets.push_back({std::move(safePacket), receivedAt, radioSession});
             while (heardPackets.size() > 80) heardPackets.pop_front();
         };
     }
@@ -228,6 +229,10 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeConnected(JNIEnv *env, jo
     // Keep the UI loop and protocol client on the same serialized call path.
     if (deviceName) s->companion.devName = fromJString(env, deviceName);
     s->recordEvent("SESSION connected; device=" + s->companion.devName);
+    {
+        std::lock_guard<std::mutex> lock(s->heardMutex);
+        ++s->radioSession;
+    }
     s->companion.connected();
     s->recordEvent("SESSION startup; state=" + std::string(st::radioStateName(s->companion.state)));
 }
@@ -376,6 +381,11 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
       << ",\"status\":" << jsonQuote(c.status)
       << ",\"deviceName\":" << jsonQuote(c.devName)
       << ",\"selfName\":" << jsonQuote(c.selfName)
+      << ",\"selfKey\":" << jsonQuote(c.selfInfoValid ? c.selfKey : std::string())
+      << ",\"hasSelfLocation\":" << (c.selfInfoValid && c.hasSelfLoc ? "true" : "false")
+      << ",\"selfLatitude\":" << (c.selfInfoValid && c.hasSelfLoc ? c.selfLat : 0.0)
+      << ",\"selfLongitude\":" << (c.selfInfoValid && c.hasSelfLoc ? c.selfLon : 0.0)
+      << ",\"radioSession\":" << s->radioSession
       << ",\"firmware\":" << jsonQuote(c.fwVersion)
       << ",\"batteryMv\":" << c.battMv << ",\"contacts\":[";
     for (size_t i = 0; i < c.contacts.size(); ++i) {
@@ -426,6 +436,7 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
             if (!firstPacket) o.put(',');
             firstPacket = false;
             o << "{\"receivedAt\":" << record.receivedAt
+              << ",\"radioSession\":" << record.radioSession
               << ",\"type\":" << static_cast<unsigned>(packet.type)
               << ",\"flood\":" << (packet.flood ? "true" : "false")
               << ",\"hops\":[";

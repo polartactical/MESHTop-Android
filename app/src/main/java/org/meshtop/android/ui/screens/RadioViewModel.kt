@@ -44,7 +44,8 @@ data class RadioConversation(
     val receivedAt: Long, val type: Int, val flood: Boolean, val hops: List<String>, val snr: Double, val rssi: Int,
     val id: Long, val key: String, val name: String, val role: Int,
     val hasLocation: Boolean, val latitude: Double, val longitude: Double,
-    val channel: String, val sender: String, val sourceHash: Int
+    val channel: String, val sender: String, val sourceHash: Int,
+    val radioSession: Long = 0L
 )
 data class RadioSnapshot(
     val stateName: String = "Off",
@@ -58,6 +59,11 @@ data class RadioSnapshot(
     val conversations: List<RadioConversation> = emptyList(),
     val heardPackets: List<HeardPacket> = emptyList(),
     val contactRemovals: List<NodeRemoval> = emptyList(),
+    val selfKey: String = "",
+    val hasSelfLocation: Boolean = false,
+    val selfLatitude: Double = 0.0,
+    val selfLongitude: Double = 0.0,
+    val radioSession: Long = 0L,
 )
 
 private data class ArchiveInput(
@@ -425,7 +431,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     key = item.optString("key"), name = item.optString("name"), role = item.optInt("role"),
                     hasLocation = item.optBoolean("hasLocation"), latitude = item.optDouble("lat"),
                     longitude = item.optDouble("lon"), channel = item.optString("channel"),
-                    sender = item.optString("sender"), sourceHash = item.optInt("srcHash", -1)
+                    sender = item.optString("sender"), sourceHash = item.optInt("srcHash", -1),
+                    radioSession = item.optLong("radioSession")
                 ))
             }
         }
@@ -449,7 +456,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             channels = channels,
             conversations = convs,
             heardPackets = heardPackets,
-            contactRemovals = contactRemovals
+            contactRemovals = contactRemovals,
+            selfKey = root.optString("selfKey"),
+            hasSelfLocation = root.optBoolean("hasSelfLocation"),
+            selfLatitude = root.optDouble("selfLatitude", 0.0),
+            selfLongitude = root.optDouble("selfLongitude", 0.0),
+            radioSession = root.optLong("radioSession")
         )
     }.onSuccess {
         _snapshotParseError.value = "None"
