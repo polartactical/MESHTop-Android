@@ -1,7 +1,12 @@
 package org.meshtop.android.ui.screens
 
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -56,6 +61,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import org.maplibre.android.MapLibre
 import org.maplibre.android.annotations.Icon
 import org.maplibre.android.annotations.IconFactory
@@ -129,6 +135,22 @@ fun LiveMapScreen(vm: RadioViewModel) {
     val archive by vm.nodeArchive.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val offlineVm: OfflineMapPackViewModel = viewModel()
+    val offlineState by offlineVm.state.collectAsState()
+    val selectedPack = offlineState.packs.firstOrNull { it.id == offlineState.selectedId }
+    var basemapOpen by rememberSaveable { mutableStateOf(false) }
+    var basemapFallback by remember { mutableStateOf<String?>(null) }
+    var styleAttempt by remember { mutableIntStateOf(0) }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(offlineVm::importDocument)
+    }
+    val desiredBasemapId = when {
+        basemapFallback != null -> BASEMAP_RADIO_ONLY
+        offlineState.selectedId == BASEMAP_ONLINE -> BASEMAP_ONLINE
+        selectedPack != null -> selectedPack.id
+        else -> BASEMAP_RADIO_ONLY
+    }
+    val desiredPack = selectedPack?.takeIf { it.id == desiredBasemapId }
 
     // Map favorites are device-local overrides. Until explicitly changed on the map,
     // inherit the radio's contact favorite flag. Advert-only nodes use the same key store.
@@ -262,6 +284,9 @@ fun LiveMapScreen(vm: RadioViewModel) {
     }
     var map by remember { mutableStateOf<MapLibreMap?>(null) }
     var styleReady by remember { mutableStateOf(false) }
+    var styleRevision by remember { mutableIntStateOf(0) }
+    var renderedBasemapId by remember { mutableStateOf<String?>(null) }
+    var fittedPackId by remember { mutableStateOf<String?>(null) }
     var framedSignature by remember { mutableStateOf("") }
     var renderDiagnostics by remember { mutableStateOf("Waiting for camera idle…") }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
@@ -321,24 +346,61 @@ fun LiveMapScreen(vm: RadioViewModel) {
         mapView.getMapAsync { readyMap ->
             map = readyMap
             readyMap.uiSettings.isAttributionEnabled = true
-            readyMap.setStyle(Style.Builder().fromUri(MAP_STYLE)) { style ->
-                // Separate complete and partial layers preserve native markers.
-                for (kind in RouteKind.values()) for (complete in listOf(false, true)) {
-                    val source = routeSource(kind, complete)
-                    style.addSource(GeoJsonSource(source, FeatureCollection.fromFeatures(emptyArray<Feature>())))
-                    val layer = LineLayer("$source-lines", source).withProperties(
-                        lineColor(kind.color), lineWidth(if (complete) 4f else 3f),
-                        lineOpacity(if (complete) 0.9f else 0.75f)
-                    )
-                    if (!complete) layer.setProperties(lineDasharray(arrayOf(2f, 1.5f)))
-                    style.addLayer(layer)
+        }
+    }
+
+    // Every style change discards its style sources/layers. Recreate route layers
+    // and refresh native marker registrations for both online and local styles.
+    DisposableEffect(map, desiredBasemapId, styleAttempt) {
+        val activeMap = map
+        if (activeMap == null) {
+            onDispose { }
+        } else {
+            var accepting = true
+            styleReady = false
+            renderedBasemapId = null
+            val fail = MapView.OnDidFailLoadingMapListener { _ ->
+                if (accepting && !styleReady && desiredBasemapId != BASEMAP_RADIO_ONLY) {
+                    basemapFallback = "Basemap could not load. Using radio-only map; choose Basemap to retry."
                 }
-                styleReady = true
+            }
+            mapView.addOnDidFailLoadingMapListener(fail)
+            val builder = if (desiredBasemapId == BASEMAP_ONLINE) Style.Builder().fromUri(MAP_STYLE)
+                else Style.Builder().fromJson(localBasemapJson(desiredPack))
+            activeMap.setStyle(builder) { style ->
+                if (accepting) {
+                    for (kind in RouteKind.values()) for (complete in listOf(false, true)) {
+                        val source = routeSource(kind, complete)
+                        style.addSource(GeoJsonSource(source, FeatureCollection.fromFeatures(emptyArray<Feature>())))
+                        val layer = LineLayer("$source-lines", source).withProperties(
+                            lineColor(kind.color), lineWidth(if (complete) 4f else 3f),
+                            lineOpacity(if (complete) 0.9f else 0.75f)
+                        )
+                        if (!complete) layer.setProperties(lineDasharray(arrayOf(2f, 1.5f)))
+                        style.addLayer(layer)
+                    }
+                    renderedBasemapId = desiredBasemapId
+                    styleRevision++
+                    styleReady = true
+                }
+            }
+            onDispose {
+                accepting = false
+                mapView.removeOnDidFailLoadingMapListener(fail)
             }
         }
     }
 
-    DisposableEffect(map, styleReady, simulation, receiverMarker?.key) {
+    // Even if a non-responsive network never reports a style error, markers
+    // and routes should be reachable without waiting indefinitely.
+    LaunchedEffect(map, desiredBasemapId, styleAttempt, styleReady) {
+        if (map != null && !styleReady && desiredBasemapId != BASEMAP_RADIO_ONLY) {
+            delay(12_000)
+            if (!styleReady) basemapFallback = "Basemap load timed out. Using radio-only map; choose Basemap to retry."
+        }
+    }
+
+    DisposableEffect(map, styleReady, styleRevision, simulation, receiverMarker?.key) {
         val activeMap = map
         if (activeMap == null || !styleReady) {
             onDispose { }
@@ -364,7 +426,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
     val markerNodes = remember(visibleNodes) {
         visibleNodes.map { it.copy(locationAt = 0L, origin = "") }
     }
-    LaunchedEffect(map, styleReady, markerNodes, markerIcons) {
+    LaunchedEffect(map, styleReady, styleRevision, markerNodes, markerIcons) {
         if (!styleReady) return@LaunchedEffect
         val activeMap = map ?: return@LaunchedEffect
         // Keep the native annotation path that made real nodes visible in PR #15.
@@ -383,7 +445,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
         nodeUpdates++
     }
 
-    DisposableEffect(map, styleReady, mapView, nodeUpdates, showDiagnostics) {
+    DisposableEffect(map, styleReady, styleRevision, mapView, nodeUpdates, showDiagnostics) {
         val activeMap = map
         if (activeMap == null || !styleReady) {
             onDispose { }
@@ -414,7 +476,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
         }
     }
 
-    LaunchedEffect(map, styleReady, paths) {
+    LaunchedEffect(map, styleReady, styleRevision, paths) {
         if (!styleReady) return@LaunchedEffect
         val style = map?.style ?: return@LaunchedEffect
         for (kind in RouteKind.values()) for (complete in listOf(false, true)) {
@@ -431,14 +493,26 @@ fun LiveMapScreen(vm: RadioViewModel) {
         }
     }
 
+    LaunchedEffect(map, styleReady, styleRevision, desiredPack?.id) {
+        val activeMap = map ?: return@LaunchedEffect
+        val pack = desiredPack ?: return@LaunchedEffect
+        if (styleReady && renderedBasemapId == pack.id && fittedPackId != pack.id) {
+            searchFocused = true
+            framedSignature = nodeSignature
+            fitOfflinePack(activeMap, mapView, pack)
+            fittedPackId = pack.id
+        }
+    }
+
     // Filter changes, labels and favorites do not move the camera. Once a search
     // result has been focused, new geometry will not pull the camera away either.
-    LaunchedEffect(map, styleReady, nodeSignature) {
+    LaunchedEffect(map, styleReady, styleRevision, nodeSignature) {
         val activeMap = map ?: return@LaunchedEffect
         if (!styleReady) return@LaunchedEffect
+        if (desiredPack != null && renderedBasemapId == desiredPack.id && fittedPackId != desiredPack.id) return@LaunchedEffect
         if (mapNodes.isEmpty()) {
             framedSignature = ""
-            searchFocused = false
+            if (desiredPack == null) searchFocused = false
         } else if (!searchFocused && nodeSignature != framedSignature) {
             fitMapNodes(activeMap, mapView, mapNodes)
             framedSignature = nodeSignature
@@ -484,6 +558,15 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     color = MapMuted,
                     fontSize = 9.sp
                 )
+                val basemapLabel = when {
+                    basemapFallback != null -> "Radio-only (fallback)"
+                    desiredBasemapId == BASEMAP_ONLINE -> "Online"
+                    desiredPack != null -> "Offline: ${desiredPack.name}"
+                    else -> "Radio-only"
+                }
+                Text("Basemap: $basemapLabel  ▸", color = MapTeal, fontSize = 11.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.clickable { basemapOpen = true }.padding(vertical = 4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     TextButton(
                         enabled = styleReady && mapNodes.isNotEmpty(),
@@ -533,6 +616,9 @@ fun LiveMapScreen(vm: RadioViewModel) {
                             if (styleReady) "Map style loaded" else "Waiting for map style…",
                             color = MapMuted, fontSize = 10.sp
                         )
+                        Text("Basemap: $basemapLabel · style revision $styleRevision", color = MapMuted, fontSize = 10.sp)
+                        desiredPack?.let { Text("Pack zoom: ${it.header.minZoom}–${it.header.maxZoom} · ${it.attribution}", color = MapMuted, fontSize = 10.sp) }
+                        basemapFallback?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 10.sp) }
                         Text("Native markers expected: ${visibleNodes.size} · refreshes: $nodeUpdates", color = MapMuted, fontSize = 10.sp)
                         Text(renderDiagnostics, color = MapMuted, fontSize = 10.sp)
                         Text("Receiver: ${if (receiver != null) "reported location" else "location unavailable"}", color = MapMuted, fontSize = 10.sp)
@@ -562,10 +648,13 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 }
                 Text("RX receiver · C cached · ★ favorite · ? unknown", color = MapMuted, fontSize = 9.sp,
                     modifier = Modifier.padding(bottom = 4.dp))
+                if (desiredPack != null && renderedBasemapId == desiredPack.id) {
+                    Text(desiredPack.attribution, color = MapMuted, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
 
-        if (mapNodes.isEmpty()) {
+        if (mapNodes.isEmpty() && desiredPack == null) {
             Surface(
                 color = MapPanel,
                 shape = RoundedCornerShape(10.dp),
@@ -579,7 +668,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                     modifier = Modifier.padding(16.dp)
                 )
             }
-        } else if (visibleNodes.isEmpty()) {
+        } else if (mapNodes.isNotEmpty() && visibleNodes.isEmpty()) {
             Surface(
                 color = MapPanel,
                 shape = RoundedCornerShape(10.dp),
@@ -593,6 +682,49 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 )
             }
         }
+    }
+
+    if (basemapOpen) {
+        OfflineMapPacksDialog(
+            state = offlineState,
+            styleReady = styleReady,
+            renderedId = renderedBasemapId,
+            fallbackMessage = basemapFallback,
+            onSelect = { id ->
+                offlineVm.select(id)
+                basemapFallback = null
+                fittedPackId = null
+                styleAttempt++
+                if (id != BASEMAP_ONLINE && id != BASEMAP_RADIO_ONLY) searchFocused = true
+                else { searchFocused = false; framedSignature = "" }
+                basemapOpen = false
+            },
+            onFit = { pack ->
+                map?.let {
+                    searchFocused = true
+                    framedSignature = nodeSignature
+                    fitOfflinePack(it, mapView, pack)
+                    basemapOpen = false
+                }
+            },
+            onImport = { importLauncher.launch(arrayOf("*/*")) },
+            onCancel = offlineVm::cancelImport,
+            onDelete = offlineVm::delete,
+            onCopyRegion = {
+                val bounds = map?.projection?.visibleRegion?.latLngBounds
+                val command = bounds?.let {
+                    visibleRegionPackCommand(it.longitudeWest, it.latitudeSouth, it.longitudeEast, it.latitudeNorth)
+                }
+                if (command == null) {
+                    Toast.makeText(context, "Zoom into a smaller region first.", Toast.LENGTH_LONG).show()
+                } else {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    clipboard.setPrimaryClip(ClipData.newPlainText("MESHTop offline pack command", command))
+                    Toast.makeText(context, "Pack command copied. Run it in tools/mappack on your computer.", Toast.LENGTH_LONG).show()
+                }
+            },
+            onDismiss = { basemapOpen = false }
+        )
     }
 
     if (routeOptionsOpen) {
@@ -906,6 +1038,16 @@ private fun NodeActivityDialog(
             TextButton(onClick = onDismiss) { Text("Close", color = MapTeal) }
         }
     )
+}
+
+private fun fitOfflinePack(map: MapLibreMap, mapView: MapView, pack: OfflineMapPack) {
+    val h = pack.header
+    val bounds = LatLngBounds.from(h.north.coerceAtMost(85.051129), h.east, h.south.coerceAtLeast(-85.051129), h.west)
+    val padding = if (mapView.width > 0 && mapView.height > 0) {
+        (28 * mapView.resources.displayMetrics.density).toInt()
+            .coerceAtMost(minOf(mapView.width, mapView.height) / 4)
+    } else 40
+    map.animateCamera(CameraUpdateFactory.newLatLngBounds(bounds, padding))
 }
 
 private fun fitMapNodes(map: MapLibreMap, mapView: MapView, nodes: List<MapNode>) {
