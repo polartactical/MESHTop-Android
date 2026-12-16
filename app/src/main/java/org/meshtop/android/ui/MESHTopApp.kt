@@ -155,6 +155,8 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
     val transport by vm.transportState.collectAsState()
     val parseError by vm.snapshotParseError.collectAsState()
     val rawSnapshot by vm.snapshotRaw.collectAsState()
+    val pumpStatus by vm.pumpStatus.collectAsState()
+    val historyStatus by vm.historyStatus.collectAsState()
     val protocolEvents by vm.protocolEvents.collectAsState()
     val context = LocalContext.current
     val handshakeStatus = when (radio.stateName) {
@@ -162,12 +164,14 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
         "Syncing" -> "Waiting for R_READY / initial synchronization"
         else -> "Not ready (${radio.stateName})"
     }
-    val diagnosticReport = remember(ble, radio, transport, handshakeStatus, parseError, rawSnapshot, protocolEvents) {
+    val diagnosticReport = remember(ble, radio, transport, handshakeStatus, parseError, rawSnapshot, protocolEvents, pumpStatus, historyStatus) {
         buildString {
             appendLine("MESHTop Android diagnostics")
             appendLine("App version: ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})")
             appendLine("Build type: ${BuildConfig.BUILD_TYPE}; Git commit: ${BuildConfig.GIT_COMMIT}")
             appendLine("Transport: $transport")
+            appendLine("Protocol pump: $pumpStatus")
+            appendLine("History storage: $historyStatus")
             appendLine("Device: ${ble.deviceName} (${ble.deviceAddress})")
             appendLine("Bond: ${ble.bondState}; GATT: ${ble.connectionState}; status: ${ble.lastGattStatus}; MTU: ${ble.mtu}")
             appendLine("Service discovery: ${ble.serviceDiscovery}; NUS: ${ble.serviceFound}")
@@ -224,6 +228,8 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
         ))
         DiagnosticCard("RADIO COMPANION PROTOCOL", listOf(
             "Protocol state" to radio.stateName,
+            "Protocol pump" to pumpStatus,
+            "History storage" to historyStatus,
             "Snapshot parse error" to parseError,
             "Handshake / readiness" to handshakeStatus,
             "Protocol status" to radio.status,
@@ -293,6 +299,8 @@ private fun RadioScreen(vm: RadioViewModel) {
     val scanning by vm.scanning.collectAsState()
     val transport by vm.transportState.collectAsState()
     val snapshot by vm.snapshot.collectAsState()
+    val ble by vm.bleDiagnostics.collectAsState()
+    val pumpStatus by vm.pumpStatus.collectAsState()
     var selectedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedContactKey by rememberSaveable { mutableStateOf<String?>(null) }
     val menuListState = rememberLazyListState()
@@ -361,6 +369,7 @@ private fun RadioScreen(vm: RadioViewModel) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(snapshot.stateName.uppercase(), color = if (snapshot.stateName == "Connected") Teal else Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Text(transport, color = Color.White, fontSize = 13.sp)
+                    Text(pumpStatus, color = if (pumpStatus.contains("recommended") || pumpStatus.contains("recovering")) Amber else Muted, fontSize = 10.sp)
                     if (snapshot.deviceName.isNotBlank()) Text(snapshot.deviceName, color = Muted, fontSize = 11.sp)
                     if (snapshot.selfName.isNotBlank()) Text("Radio identity: ${snapshot.selfName}", color = Muted, fontSize = 11.sp)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -369,6 +378,7 @@ private fun RadioScreen(vm: RadioViewModel) {
                         }
                         OutlinedButton(onClick = vm::stopScan, enabled = scanning) { Text("Stop") }
                         OutlinedButton(onClick = vm::disconnect) { Text("Disconnect") }
+                        OutlinedButton(onClick = vm::reconnect, enabled = ble.deviceAddress != "—" && ble.deviceAddress.isNotBlank()) { Text("Reconnect") }
                     }
                 }
             }
@@ -565,6 +575,7 @@ private fun ConversationScreen(
     onSend: (String) -> Boolean
 ) {
     var draft by rememberSaveable(conversation.id) { mutableStateOf("") }
+    var sendError by remember(conversation.id) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     LaunchedEffect(conversation.id, conversation.messages.size) {
         if (conversation.messages.isNotEmpty()) listState.animateScrollToItem(conversation.messages.lastIndex)
@@ -596,7 +607,7 @@ private fun ConversationScreen(
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { if (it.length <= 300) draft = it },
+                onValueChange = { if (it.length <= 300) { draft = it; sendError = false } },
                 modifier = Modifier.weight(1f),
                 enabled = connected,
                 placeholder = { Text(if (connected) "Message (150 UTF-8 bytes max)" else "Connect to the radio to send") },
@@ -606,20 +617,21 @@ private fun ConversationScreen(
             IconButton(
                 enabled = connected && draft.isNotBlank(),
                 onClick = {
-                    if (onSend(draft.trim())) draft = ""
+                    if (onSend(draft.trim())) {
+                        draft = ""
+                        sendError = false
+                    } else sendError = true
                 }
             ) {
                 Icon(Icons.Default.Send, "Send message", tint = if (connected && draft.isNotBlank()) Teal else Muted)
             }
         }
-        Text(
-            if (conversation.isChannel)
-                "Channel messages do not provide per-recipient delivery receipts. If this radio hears repeaters forwarding your message, that relay evidence is shown on the message."
-            else
-                "Direct-message delivery is confirmed only when the recipient radio returns a delivery receipt.",
-            color = Muted, fontSize = 9.sp
-        )
-        Text("MeshCore companion messages are limited to 150 UTF-8 bytes. Longer text is safely clipped by the protocol client.", color = Muted, fontSize = 9.sp)
+        if (sendError) {
+            Text("Could not queue message. Check the radio connection and contact, then try Reconnect in MESH.", color = Amber, fontSize = 11.sp)
+        }
+        // Avoid crowding the message list in landscape or when the keyboard is open.
+        Text(if (conversation.isChannel) "Channel: no individual delivery receipt."
+            else "Delivery confirmed only by a radio receipt.", color = Muted, fontSize = 9.sp)
     }
 }
 

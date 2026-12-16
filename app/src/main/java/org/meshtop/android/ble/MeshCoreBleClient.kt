@@ -56,18 +56,19 @@ class MeshCoreBleClient(
     private val onDisconnected: (String) -> Unit,
     private val onDiagnostics: (BleDiagnostics) -> Unit,
 ) {
-    private var gatt: BluetoothGatt? = null
-    private var writeCharacteristic: BluetoothGattCharacteristic? = null
-    private var selectedWriteType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+    @Volatile private var gatt: BluetoothGatt? = null
+    @Volatile private var writeCharacteristic: BluetoothGattCharacteristic? = null
+    @Volatile private var selectedWriteType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
     private val pendingWrites = ArrayDeque<ByteArray>()
     private var writing = false
-    private var ready = false
+    @Volatile private var ready = false
     private var connectedName = "MeshCore radio"
-    private var negotiatedMtu = 23
-    private var servicesRequested = false
+    @Volatile private var negotiatedMtu = 23
+    @Volatile private var servicesRequested = false
     private var bondReceiver: BroadcastReceiver? = null
     private var diagnostics = BleDiagnostics()
 
+    @Synchronized
     private fun updateDiagnostics(change: BleDiagnostics.() -> BleDiagnostics) {
         diagnostics = diagnostics.change()
         onDiagnostics(diagnostics)
@@ -87,7 +88,7 @@ class MeshCoreBleClient(
     fun connect(device: BluetoothDevice, name: String) {
         disconnect()
         connectedName = name
-        updateDiagnostics { copy(deviceName = name, deviceAddress = device.address, bondState = bondLabel(device.bondState), connectionState = "Pairing / connecting", lastEvent = "Connect requested for $name") }
+        updateDiagnostics { copy(deviceName = name, deviceAddress = device.address, bondState = bondLabel(device.bondState), connectionState = "Pairing / connecting", mtu = 23, serviceDiscovery = "Not started", serviceFound = false, txProperties = "—", rxProperties = "—", writeMode = "—", localNotifications = "Not enabled", cccdStatus = "Not written", writeQueueDepth = 0, lastEvent = "Connect requested for $name") }
         if (device.bondState == BluetoothDevice.BOND_BONDED) {
             openGatt(device)
         } else {
@@ -156,14 +157,19 @@ class MeshCoreBleClient(
         unregisterBondReceiver()
         ready = false
         servicesRequested = false
-        updateDiagnostics { copy(connectionState = "Disconnecting", localNotifications = "Disabled", lastEvent = "Disconnect requested") }
+        updateDiagnostics { copy(connectionState = "Disconnected", localNotifications = "Disabled", cccdStatus = "Not written", writeQueueDepth = 0, lastEvent = "Disconnect requested") }
         negotiatedMtu = 23
-        writing = false
-        synchronized(pendingWrites) { pendingWrites.clear() }
+        synchronized(pendingWrites) {
+            pendingWrites.clear()
+            writing = false
+        }
         writeCharacteristic = null
-        gatt?.disconnect()
-        gatt?.close()
+        // Detach before closing so late callbacks from this GATT cannot
+        // reset a newly connected session or publish stale notifications.
+        val previous = gatt
         gatt = null
+        previous?.disconnect()
+        previous?.close()
     }
 
     fun sendFrame(frame: ByteArray) {
@@ -234,7 +240,11 @@ class MeshCoreBleClient(
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 ready = false
                 writeCharacteristic = null
-                updateDiagnostics { copy(connectionState = "Disconnected", localNotifications = "Disabled", lastEvent = "GATT disconnected; status=$status") }
+                synchronized(pendingWrites) {
+                    pendingWrites.clear()
+                    writing = false
+                }
+                updateDiagnostics { copy(connectionState = "Disconnected", localNotifications = "Disabled", cccdStatus = "Not written", writeQueueDepth = 0, lastEvent = "GATT disconnected; status=$status") }
                 onDisconnected(if (status == BluetoothGatt.GATT_SUCCESS) "Radio disconnected" else "GATT connection error ($status)")
                 g.close()
                 if (gatt === g) gatt = null

@@ -26,6 +26,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+import org.meshtop.android.BuildConfig
+import org.meshtop.android.ble.BleDiagnostics
 import java.text.DateFormat
 import java.util.Date
 
@@ -40,6 +42,9 @@ fun PacketFeedScreen(vm: RadioViewModel) {
     val transport by vm.transportState.collectAsState()
     val parseError by vm.snapshotParseError.collectAsState()
     val protocolEvents by vm.protocolEvents.collectAsState()
+    val pumpStatus by vm.pumpStatus.collectAsState()
+    val historyStatus by vm.historyStatus.collectAsState()
+    val ble by vm.bleDiagnostics.collectAsState()
     val packets = remember(snapshot.heardPackets) {
         snapshot.heardPackets.sortedByDescending { it.receivedAt }
     }
@@ -67,7 +72,10 @@ fun PacketFeedScreen(vm: RadioViewModel) {
                     snapshot = snapshot,
                     transport = transport,
                     parseError = parseError,
-                    protocolEvents = protocolEvents
+                    protocolEvents = protocolEvents,
+                    pumpStatus = pumpStatus,
+                    historyStatus = historyStatus,
+                    ble = ble
                 )
                 val intent = Intent(Intent.ACTION_SEND).apply {
                     type = "application/json"
@@ -141,7 +149,10 @@ private fun buildPacketFeedDebugExport(
     snapshot: RadioSnapshot,
     transport: String,
     parseError: String,
-    protocolEvents: List<String>
+    protocolEvents: List<String>,
+    pumpStatus: String,
+    historyStatus: String,
+    ble: BleDiagnostics
 ): String {
     val adverts = snapshot.heardPackets.filter { it.type == 0x04 }
     val packetsJson = JSONArray()
@@ -193,7 +204,23 @@ private fun buildPacketFeedDebugExport(
         put("format", "MESHTop-debug-export")
         put("schemaVersion", 1)
         put("exportedAt", System.currentTimeMillis())
-        put("appVersion", "0.3.3-phase5")
+        put("appVersion", BuildConfig.VERSION_NAME)
+        put("versionCode", BuildConfig.VERSION_CODE)
+        put("protocolPump", pumpStatus)
+        put("historyStorage", historyStatus)
+        put("ble", JSONObject().apply {
+            put("gattState", ble.connectionState)
+            put("cccdStatus", ble.cccdStatus)
+            put("mtu", ble.mtu)
+            put("receivedFrames", ble.receivedFrames)
+            put("receivedBytes", ble.receivedBytes)
+            put("transmittedFramesQueued", ble.transmittedFramesQueued)
+            put("transmittedFramesCompleted", ble.transmittedFramesCompleted)
+            put("writeQueueDepth", ble.writeQueueDepth)
+            put("writeErrors", ble.writeErrors)
+            put("lastRxAt", ble.lastRxAt)
+            put("lastTxAt", ble.lastTxAt)
+        })
         put("transport", transport)
         put("snapshotParseError", parseError)
         put("radio", JSONObject().apply {
