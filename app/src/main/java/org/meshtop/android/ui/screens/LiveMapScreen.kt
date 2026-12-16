@@ -1,6 +1,7 @@
 package org.meshtop.android.ui.screens
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
@@ -276,6 +277,24 @@ fun LiveMapScreen(vm: RadioViewModel) {
         }.toMap()
     }
     var nodeUpdates by remember { mutableStateOf(0) }
+
+    val toggleSimulation: () -> Unit = {
+        if (!simulation) {
+            priorCamera = map?.cameraPosition
+        } else if (nodes.isEmpty() && liveReceiver == null) {
+            priorCamera?.let { map?.moveCamera(CameraUpdateFactory.newCameraPosition(it)) }
+        }
+        simulation = !simulation
+        selectedKey = null
+        activityKey = null
+        forgetKey = null
+        searchOpen = false
+        storageOpen = false
+        searchFocused = false
+        framedSignature = ""
+        routeOptionsOpen = false
+    }
+    BackHandler(enabled = simulation) { toggleSimulation() }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -585,22 +604,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
             simulation = simulation,
             onToggleEnabled = { routesEnabled = !routesEnabled },
             onToggleKind = { routeKindMask = routeKindMask xor (1 shl it.ordinal) },
-            onToggleSimulation = {
-                if (!simulation) {
-                    priorCamera = map?.cameraPosition
-                } else if (nodes.isEmpty() && liveReceiver == null) {
-                    priorCamera?.let { map?.moveCamera(CameraUpdateFactory.newCameraPosition(it)) }
-                }
-                simulation = !simulation
-                selectedKey = null
-                activityKey = null
-                forgetKey = null
-                searchOpen = false
-                storageOpen = false
-                searchFocused = false
-                framedSignature = ""
-                routeOptionsOpen = false
-            },
+            onToggleSimulation = toggleSimulation,
             onDismiss = { routeOptionsOpen = false }
         )
     }

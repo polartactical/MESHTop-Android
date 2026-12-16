@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -21,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
@@ -50,38 +52,55 @@ private val tabs = listOf("MAP", "FEED", "CHATTER", "MY NODES", "MESH", "STATUS"
 
 @Composable
 fun MESHTopApp(vm: RadioViewModel = viewModel()) {
-    var selected by remember { mutableStateOf("MAP") }
+    var selected by rememberSaveable { mutableStateOf("MAP") }
     val icons = listOf(Icons.Default.Map, Icons.Default.List, Icons.Default.Forum, Icons.Default.Hub, Icons.Default.Message, Icons.Default.MonitorHeart)
+
+    // Child handlers (conversation/contact details and simulation) have priority.
+    // At the root Map, leave Back to Android rather than trapping the user.
+    BackHandler(enabled = selected != "MAP") { selected = "MAP" }
+
     MaterialTheme(colorScheme = darkColorScheme(primary = Teal, background = Ink, surface = Panel, onBackground = Color.White, onSurface = Color.White)) {
         BoxWithConstraints(Modifier.fillMaxSize().background(Ink)) {
-            val compact = maxWidth < 600.dp
-            if (compact) {
-                Scaffold(containerColor = Ink, bottomBar = {
+            val shortWindow = maxHeight < 420.dp
+            val useRail = maxWidth >= 600.dp || (shortWindow && maxWidth >= 480.dp)
+            Scaffold(containerColor = Ink, bottomBar = {
+                if (!useRail) {
                     NavigationBar(containerColor = Panel) {
                         tabs.forEachIndexed { index, tab ->
                             NavigationBarItem(selected = selected == tab, onClick = { selected = tab }, icon = { Icon(icons[index], tab) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
                         }
                     }
-                }) { padding ->
-                    Column(Modifier.fillMaxSize().padding(padding).padding(14.dp)) {
-                        Header()
-                        Spacer(Modifier.height(14.dp))
-                        MainPage(selected, vm)
-                    }
                 }
-            } else {
-                Row(Modifier.fillMaxSize()) {
-                    NavigationRail(containerColor = Panel, contentColor = Color.White, header = {
-                        Text("M", color = Teal, fontSize = 25.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(16.dp))
-                    }) {
-                        tabs.forEachIndexed { index, tab ->
-                            NavigationRailItem(selected = selected == tab, onClick = { selected = tab }, icon = { Icon(icons[index], tab) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
+            }) { padding ->
+                Row(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)) {
+                    if (useRail) {
+                        NavigationRail(containerColor = Panel, contentColor = Color.White) {
+                            if (!shortWindow) {
+                                Text("M", color = Teal, fontSize = 25.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(16.dp))
+                            }
+                            // A short landscape rail may not fit all six destinations.
+                            // Scroll the rail independently so no tab becomes inaccessible.
+                            Column(
+                                Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                tabs.forEachIndexed { index, tab ->
+                                    NavigationRailItem(selected = selected == tab, onClick = { selected = tab }, icon = { Icon(icons[index], tab) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
+                                }
+                            }
                         }
                     }
-                    Column(Modifier.fillMaxSize().padding(18.dp)) {
-                        Header()
-                        Spacer(Modifier.height(18.dp))
-                        MainPage(selected, vm)
+                    // Keep MainPage at one composition location when changing window size,
+                    // so a rotation doesn't swap out the entire screen or its Back handler.
+                    Column(Modifier.weight(1f).fillMaxHeight().padding(if (shortWindow) 8.dp else if (useRail) 18.dp else 14.dp)) {
+                        if (!shortWindow) {
+                            Header()
+                            Spacer(Modifier.height(if (useRail) 18.dp else 14.dp))
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            MainPage(selected, vm)
+                        }
                     }
                 }
             }
@@ -267,16 +286,25 @@ private fun DiagnosticCard(title: String, rows: List<Pair<String, String>>) {
 }
 
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun RadioScreen(vm: RadioViewModel) {
     val devices by vm.devices.collectAsState()
     val scanning by vm.scanning.collectAsState()
     val transport by vm.transportState.collectAsState()
     val snapshot by vm.snapshot.collectAsState()
-    var selectedConversationId by remember { mutableStateOf<String?>(null) }
-    var selectedContactKey by remember { mutableStateOf<String?>(null) }
+    var selectedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedContactKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val menuListState = rememberLazyListState()
     val selectedConversation = snapshot.conversations.firstOrNull { it.id == selectedConversationId }
     val selectedContact = snapshot.contacts.firstOrNull { it.key == selectedContactKey }
+
+    // System edge swipe / Back button follows the same path as the visible
+    // in-screen arrows, without leaving MESH or disconnecting the companion.
+    BackHandler(enabled = selectedContact != null || selectedConversation != null) {
+        if (selectedContact != null) selectedContactKey = null
+        else selectedConversationId = null
+    }
 
     if (selectedContact != null) {
         ContactDetailsScreen(
@@ -317,98 +345,111 @@ private fun RadioScreen(vm: RadioViewModel) {
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         if (result.values.all { it }) vm.startScan()
     }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("MESHCORE COMPANION", color = Teal, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
-        Surface(color = Panel, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(snapshot.stateName.uppercase(), color = if (snapshot.stateName == "Connected") Teal else Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                Text(transport, color = Color.White, fontSize = 13.sp)
-                if (snapshot.deviceName.isNotBlank()) Text(snapshot.deviceName, color = Muted, fontSize = 11.sp)
-                if (snapshot.selfName.isNotBlank()) Text("Radio identity: ${snapshot.selfName}", color = Muted, fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { permissionLauncher.launch(permissions) }, enabled = !scanning) {
-                        Icon(Icons.Default.BluetoothSearching, null); Spacer(Modifier.width(6.dp)); Text("Scan radios")
+    // One bounded LazyColumn for everything, including connection controls.
+    // They scroll away rather than permanently consuming the list's height.
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        state = menuListState,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(bottom = 8.dp)
+    ) {
+        item(key = "mesh-heading") {
+            Text("MESHCORE COMPANION", color = Teal, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
+        }
+        item(key = "mesh-connection") {
+            Surface(color = Panel, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(snapshot.stateName.uppercase(), color = if (snapshot.stateName == "Connected") Teal else Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(transport, color = Color.White, fontSize = 13.sp)
+                    if (snapshot.deviceName.isNotBlank()) Text(snapshot.deviceName, color = Muted, fontSize = 11.sp)
+                    if (snapshot.selfName.isNotBlank()) Text("Radio identity: ${snapshot.selfName}", color = Muted, fontSize = 11.sp)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Button(onClick = { permissionLauncher.launch(permissions) }, enabled = !scanning) {
+                            Icon(Icons.Default.BluetoothSearching, null); Spacer(Modifier.width(6.dp)); Text("Scan radios")
+                        }
+                        OutlinedButton(onClick = vm::stopScan, enabled = scanning) { Text("Stop") }
+                        OutlinedButton(onClick = vm::disconnect) { Text("Disconnect") }
                     }
-                    OutlinedButton(onClick = vm::stopScan, enabled = scanning) { Text("Stop") }
-                    OutlinedButton(onClick = vm::disconnect) { Text("Disconnect") }
                 }
             }
         }
-        Text(if (scanning) "SCANNING FOR MESHCORE COMPANIONS…" else "${devices.size} COMPANION CANDIDATES", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(devices, key = { it.address }) { radio -> RadioRow(radio) { vm.connect(radio.address, radio.name) } }
-            if (snapshot.conversations.isNotEmpty()) {
-                item { SectionLabel("CONVERSATIONS · ${snapshot.conversations.size}") }
-                items(snapshot.conversations, key = { it.id }) { conversation ->
-                    Surface(
-                        color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth().clickable {
-                            vm.markRead(conversation.id)
-                            selectedConversationId = conversation.id
+        item(key = "mesh-candidates") {
+            Text(if (scanning) "SCANNING FOR MESHCORE COMPANIONS…" else "${devices.size} COMPANION CANDIDATES", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+        }
+        items(devices, key = { "device:${it.address}" }) { radio -> RadioRow(radio) { vm.connect(radio.address, radio.name) } }
+        if (snapshot.conversations.isNotEmpty()) {
+            item(key = "mesh-conversations-heading") { SectionLabel("CONVERSATIONS · ${snapshot.conversations.size}") }
+            items(snapshot.conversations, key = { "conversation:${it.id}" }) { conversation ->
+                Surface(
+                    color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth().clickable {
+                        vm.markRead(conversation.id)
+                        selectedConversationId = conversation.id
+                    }
+                ) {
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(if (conversation.isChannel) Icons.Default.Tag else Icons.Default.Person, null, tint = Teal)
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(conversation.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("${if (conversation.isChannel) "Channel" else "Direct message"} · ${conversation.messageCount} messages", color = Muted, fontSize = 10.sp)
                         }
-                    ) {
-                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(if (conversation.isChannel) Icons.Default.Tag else Icons.Default.Person, null, tint = Teal)
+                        if (conversation.unread > 0) {
+                            Surface(color = Teal, shape = RoundedCornerShape(12.dp)) {
+                                Text(conversation.unread.toString(), color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                            }
+                        }
+                        Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                    }
+                }
+            }
+        }
+        if (snapshot.contacts.isNotEmpty()) {
+            item(key = "mesh-contacts-heading") { SectionLabel("CONTACTS · ${snapshot.contacts.size}") }
+            items(snapshot.contacts, key = { "contact:${it.key}" }) { contact ->
+                val canChat = contact.type == 1 && snapshot.stateName == "Connected"
+                Surface(
+                    color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // Preserve the existing one-tap chat action for companion nodes.
+                        // Other roles open their contact details rather than a conversation.
+                        Row(
+                            Modifier.weight(1f).clickable {
+                                if (canChat) {
+                                    val id = vm.openDirectMessage(contact.key)
+                                    if (id.isNotBlank()) selectedConversationId = id
+                                } else {
+                                    selectedContactKey = contact.key
+                                }
+                            }.padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(contactRoleIcon(contact.type), null, tint = Teal)
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(conversation.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                Text("${if (conversation.isChannel) "Channel" else "Direct message"} · ${conversation.messageCount} messages", color = Muted, fontSize = 10.sp)
+                                Text(contact.name.ifBlank { contact.key.take(12) }, color = Color.White,
+                                    fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text("${contactRoleLabel(contact.type)} · ${contact.key.take(12)}${if (contact.favorite) " · favourite" else ""}",
+                                    color = Muted, fontSize = 10.sp)
                             }
-                            if (conversation.unread > 0) {
-                                Surface(color = Teal, shape = RoundedCornerShape(12.dp)) {
-                                    Text(conversation.unread.toString(), color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                                }
-                            }
-                            Icon(Icons.Default.ChevronRight, null, tint = Muted)
+                            if (canChat) Icon(Icons.Default.Chat, "Open direct message", tint = Teal)
+                        }
+                        // A separate, visible affordance for all contact roles, including
+                        // companion nodes that normally open the conversation when tapped.
+                        TextButton(onClick = { selectedContactKey = contact.key }) {
+                            Text("Manage", color = Teal, fontSize = 11.sp)
                         }
                     }
                 }
-            }
-            if (snapshot.contacts.isNotEmpty()) {
-                item { SectionLabel("CONTACTS · ${snapshot.contacts.size}") }
-                items(snapshot.contacts, key = { it.key }) { contact ->
-                    val canChat = contact.type == 1 && snapshot.stateName == "Connected"
-                    Surface(
-                        color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            // Preserve the existing one-tap chat action for companion nodes.
-                            // Other roles open their contact details rather than a conversation.
-                            Row(
-                                Modifier.weight(1f).clickable {
-                                    if (canChat) {
-                                        val id = vm.openDirectMessage(contact.key)
-                                        if (id.isNotBlank()) selectedConversationId = id
-                                    } else {
-                                        selectedContactKey = contact.key
-                                    }
-                                }.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(contactRoleIcon(contact.type), null, tint = Teal)
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(contact.name.ifBlank { contact.key.take(12) }, color = Color.White,
-                                        fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                                    Text("${contactRoleLabel(contact.type)} · ${contact.key.take(12)}${if (contact.favorite) " · favourite" else ""}",
-                                        color = Muted, fontSize = 10.sp)
-                                }
-                                if (canChat) Icon(Icons.Default.Chat, "Open direct message", tint = Teal)
-                            }
-                            // A separate, visible affordance for all contact roles, including
-                            // companion nodes that normally open the conversation when tapped.
-                            TextButton(onClick = { selectedContactKey = contact.key }) {
-                                Text("Manage", color = Teal, fontSize = 11.sp)
-                            }
-                        }
-                    }
-                }
-            }
-            if (snapshot.channels.isNotEmpty()) {
-                item { SectionLabel("CHANNELS") }
-                items(snapshot.channels, key = { it.index }) { channel -> InfoRow(channel.name, "Radio slot ${channel.index}", null) }
             }
         }
-        Text("Pairing is handled by Android's system Bluetooth UI. If prompted, enter the radio's BLE PIN (MeshCore default: 123456 unless changed).", color = Muted, fontSize = 10.sp)
+        if (snapshot.channels.isNotEmpty()) {
+            item(key = "mesh-channels-heading") { SectionLabel("CHANNELS") }
+            items(snapshot.channels, key = { "channel:${it.index}" }) { channel -> InfoRow(channel.name, "Radio slot ${channel.index}", null) }
+        }
+        item(key = "mesh-pairing-help") {
+            Text("Pairing is handled by Android's system Bluetooth UI. If prompted, enter the radio's BLE PIN (MeshCore default: 123456 unless changed).", color = Muted, fontSize = 10.sp)
+        }
     }
 }
 
@@ -523,7 +564,7 @@ private fun ConversationScreen(
     onBack: () -> Unit,
     onSend: (String) -> Boolean
 ) {
-    var draft by remember(conversation.id) { mutableStateOf("") }
+    var draft by rememberSaveable(conversation.id) { mutableStateOf("") }
     val listState = rememberLazyListState()
     LaunchedEffect(conversation.id, conversation.messages.size) {
         if (conversation.messages.isNotEmpty()) listState.animateScrollToItem(conversation.messages.lastIndex)
