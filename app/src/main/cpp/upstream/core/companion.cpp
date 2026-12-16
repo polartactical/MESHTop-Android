@@ -606,8 +606,10 @@ void Companion::removeContact(const std::string &key) {
   putKey(f, key);
   RContact *c = contactByPrefix(key);
   std::string nm = c ? c->name : "contact";
-  simple(f, "Removed " + nm, "Couldn't remove " + nm, [this, key]() {
-    contacts.erase(std::remove_if(contacts.begin(), contacts.end(), [&](const RContact &c) { return c.key == key; }), contacts.end());
+  const std::string fullKey = c ? c->key.str() : key;
+  simple(f, "Removed " + nm, "Couldn't remove " + nm, [this, fullKey]() {
+    contacts.erase(std::remove_if(contacts.begin(), contacts.end(), [&](const RContact &c) { return c.key == fullKey; }), contacts.end());
+    if (onContactRemoved) onContactRemoved(fullKey);
     if (onChange) onChange();
   });
 }
@@ -1357,6 +1359,7 @@ void Companion::frame(const uint8_t *d, size_t n) {
       if (n >= 1 + PUB_KEY) {
         std::string key = toHex(d + 1, PUB_KEY);
         contacts.erase(std::remove_if(contacts.begin(), contacts.end(), [&](const RContact &c) { return c.key == key; }), contacts.end());
+        if (onContactRemoved) onContactRemoved(key);
         if (onChange) onChange();
       }
       return;
