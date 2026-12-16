@@ -57,6 +57,14 @@ data class RadioSnapshot(
     val channels: List<RadioChannel> = emptyList(),
     val conversations: List<RadioConversation> = emptyList(),
     val heardPackets: List<HeardPacket> = emptyList(),
+    val contactRemovals: List<NodeRemoval> = emptyList(),
+)
+
+private data class ArchiveInput(
+    val connected: Boolean,
+    val contacts: List<RadioContact>,
+    val packets: List<HeardPacket>,
+    val removals: List<NodeRemoval>
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
@@ -85,6 +93,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     val nodeArchive: StateFlow<NodeArchiveState> = _nodeArchive.asStateFlow()
     // Only re-save an observation when its actual data changes, not on each 40 ms pump.
     private var lastNodeObservations = emptyMap<String, LocatedNodeRecord>()
+    private var lastSignalObservations = emptySet<NodeSignalSample>()
     private var pumpStarted = false
     private var lastHistorySignature = ""
     private var historyLoadedForRadio = ""
@@ -117,7 +126,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             nodeStoreMutex.withLock {
                 try {
                     val saved = withContext(Dispatchers.IO) { nodeStore.load() }
-                    _nodeArchive.value = NodeArchiveState(nodes = saved, loading = false)
+                    _nodeArchive.value = saved
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
@@ -126,26 +135,50 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
 
-            // The ViewModel stays active when the feed/contacts/settings are open.
-            // Re-read the latest snapshot under this mutex to serialize with a user clear.
-            snapshot.map { locatedNodesFromSnapshot(it) }.distinctUntilChanged().collect {
+            // Capture activity on all tabs, not just while the map is open.
+            // A confirmed removal is processed even if the radio just disconnected.
+            snapshot.map {
+                ArchiveInput(it.stateName == "Connected", it.contacts, it.heardPackets, it.contactRemovals)
+            }.distinctUntilChanged().collect {
                 nodeStoreMutex.withLock {
-                    val observations = locatedNodesFromSnapshot(snapshot.value).associateBy { it.key }
-                    val changed = observations.values.filter { lastNodeObservations[it.key] != it }
-                    if (changed.isNotEmpty()) {
+                    val latest = snapshot.value
+                    val state = _nodeArchive.value
+                    val removals = latest.contactRemovals.filter { removal ->
+                        removal.at > (state.forgottenAt[removal.key] ?: 0L)
+                    }
+                    val cutoffs = mergeRemovalCutoffs(state.forgottenAt, removals)
+                    val removedKeys = removals.map { it.key }.toSet()
+                    val observations = locatedNodesFromSnapshot(latest, cutoffs).associateBy { it.key }
+                    val changed = observations.values.filter {
+                        lastNodeObservations[it.key] != it || it.key in removedKeys
+                    }
+                    val signals = advertSignalSamples(latest.heardPackets)
+                    val newSamples = if (latest.stateName == "Connected") {
+                        signals.filter {
+                            (it !in lastSignalObservations || it.key in removedKeys) &&
+                                afterForget(it.key, it.receivedAt, cutoffs)
+                        }
+                    } else emptyList()
+                    if (changed.isNotEmpty() || newSamples.isNotEmpty() || removals.isNotEmpty()) {
                         try {
-                            val saved = withContext(Dispatchers.IO) { nodeStore.record(changed) }
-                            _nodeArchive.value = NodeArchiveState(nodes = saved, loading = false)
+                            val saved = withContext(Dispatchers.IO) {
+                                nodeStore.record(changed, newSamples, removals)
+                            }
+                            _nodeArchive.value = saved
                             lastNodeObservations = observations
+                            // The native feed survives reconnects. Do not recount the same
+                            // receptions on reconnect or after a bulk clear.
+                            if (latest.stateName == "Connected") lastSignalObservations = signals
                         } catch (error: CancellationException) {
                             throw error
                         } catch (error: Exception) {
                             _nodeArchive.value = _nodeArchive.value.copy(
-                                error = "Could not save nodes: ${error.javaClass.simpleName}"
+                                error = "Could not update node archive: ${error.javaClass.simpleName}"
                             )
                         }
                     } else {
                         lastNodeObservations = observations
+                        if (latest.stateName == "Connected") lastSignalObservations = signals
                     }
                 }
             }
@@ -157,17 +190,41 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             nodeStoreMutex.withLock {
                 _nodeArchive.value = _nodeArchive.value.copy(clearing = true, error = null)
                 try {
-                    // Do not immediately repopulate from the exact snapshot just cleared.
-                    // A subsequent changed observation or new radio session can be saved.
-                    val currentObservations = locatedNodesFromSnapshot(snapshot.value).associateBy { it.key }
-                    withContext(Dispatchers.IO) { nodeStore.clear() }
+                    val latest = snapshot.value
+                    val currentObservations = locatedNodesFromSnapshot(latest, _nodeArchive.value.forgottenAt)
+                        .associateBy { it.key }
+                    val currentSignals = advertSignalSamples(latest.heardPackets)
+                    val cleared = withContext(Dispatchers.IO) { nodeStore.clear() }
                     lastNodeObservations = currentObservations
-                    _nodeArchive.value = NodeArchiveState(loading = false)
+                    lastSignalObservations = currentSignals
+                    _nodeArchive.value = cleared
                 } catch (error: CancellationException) {
                     throw error
                 } catch (error: Exception) {
                     _nodeArchive.value = _nodeArchive.value.copy(clearing = false,
                         error = "Could not clear stored nodes: ${error.javaClass.simpleName}")
+                }
+            }
+        }
+    }
+
+    /** Forget a cached map node without issuing a radio contact command. */
+    fun forgetStoredNode(publicKey: String) {
+        val key = publicKey.trim().lowercase()
+        if (key.isBlank()) return
+        viewModelScope.launch {
+            nodeStoreMutex.withLock {
+                try {
+                    val at = System.currentTimeMillis()
+                    val saved = withContext(Dispatchers.IO) { nodeStore.forget(NodeRemoval(key, at)) }
+                    _nodeArchive.value = saved
+                    lastNodeObservations = lastNodeObservations - key
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    _nodeArchive.value = _nodeArchive.value.copy(
+                        error = "Could not forget node: ${error.javaClass.simpleName}"
+                    )
                 }
             }
         }
@@ -372,6 +429,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 ))
             }
         }
+        val removedJson = root.optJSONArray("contactRemovals")
+        val contactRemovals = buildList {
+            if (removedJson != null) for (i in 0 until removedJson.length()) {
+                val item = removedJson.getJSONObject(i)
+                val key = item.optString("key").trim().lowercase()
+                val at = item.optLong("at")
+                if (key.isNotBlank() && at > 0L) add(NodeRemoval(key, at))
+            }
+        }
         RadioSnapshot(
             stateName = root.optString("stateName", "Off"),
             status = root.optString("status", "Radio off"),
@@ -382,7 +448,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             contacts = contacts,
             channels = channels,
             conversations = convs,
-            heardPackets = heardPackets
+            heardPackets = heardPackets,
+            contactRemovals = contactRemovals
         )
     }.onSuccess {
         _snapshotParseError.value = "None"
