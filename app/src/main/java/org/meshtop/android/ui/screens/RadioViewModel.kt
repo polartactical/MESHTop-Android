@@ -2,10 +2,13 @@ package org.meshtop.android.ui.screens
 
 import android.app.Application
 import android.bluetooth.BluetoothManager
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -66,6 +69,11 @@ data class RadioSnapshot(
     val radioSession: Long = 0L,
 )
 
+private sealed interface HistoryCommand {
+    data class Load(val key: String, val generation: Long) : HistoryCommand
+    data class Save(val key: String, val conversations: List<RadioConversation>) : HistoryCommand
+}
+
 private data class ArchiveInput(
     val connected: Boolean,
     val contacts: List<RadioContact>,
@@ -83,7 +91,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val nativeHandle = NativeMeshCore.nativeCreate()
     private val _transportState = MutableStateFlow("Radio disconnected")
     val transportState: StateFlow<String> = _transportState.asStateFlow()
-    private val _snapshot = MutableStateFlow(RadioSnapshot(conversations = historyStore.loadLast()))
+    private val initialHistory = runCatching { historyStore.loadLast() }.getOrDefault(emptyList())
+    private val _snapshot = MutableStateFlow(RadioSnapshot(conversations = initialHistory))
     private val _snapshotParseError = MutableStateFlow("None")
     val snapshotParseError: StateFlow<String> = _snapshotParseError.asStateFlow()
     private val _snapshotRaw = MutableStateFlow("")
@@ -100,27 +109,62 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     // Only re-save an observation when its actual data changes, not on each 40 ms pump.
     private var lastNodeObservations = emptyMap<String, LocatedNodeRecord>()
     private var lastSignalObservations = emptySet<NodeSignalSample>()
-    private var pumpStarted = false
-    private var lastHistorySignature = ""
-    private var historyLoadedForRadio = ""
+    // All native session/publication state is serialized by nativeLock.
+    private var pumpJob: Job? = null
+    private var linkReady = false
+    private var lastNativeRxElapsed = 0L
+    private var lastAddress: String? = null
+    private var lastName = ""
+    private val _pumpStatus = MutableStateFlow("Waiting for radio")
+    val pumpStatus: StateFlow<String> = _pumpStatus.asStateFlow()
+    private val _historyStatus = MutableStateFlow("Local history ready")
+    val historyStatus: StateFlow<String> = _historyStatus.asStateFlow()
+
+    // Keep cached transcripts separate from UI snapshots. SQLite work never
+    // runs under nativeLock or on the 40 ms polling loop.
+    private val historyCommands = Channel<HistoryCommand>(32)
+    private var historyKey = ""
+    private var historyGeneration = 0L
+    private var historyLoaded = false
+    private var historyLoadRequested = false
+    private var historyCache = initialHistory
+    private var lastQueuedHistory: List<RadioConversation>? = null
+    private var lastSnapshotJson: String? = null
+    private var lastParsedLive: RadioSnapshot? = null
+    private var lastMergedLive: RadioSnapshot? = null
+    private var lastMergedHistory: List<RadioConversation>? = null
     @Volatile private var nativeClosed = false
 
     private val ble = MeshCoreBleClient(
         context = app.applicationContext,
         onState = { _transportState.value = it },
         onReady = { name ->
-            if (!nativeClosed) {
-                synchronized(nativeLock) { if (!nativeClosed) NativeMeshCore.nativeConnected(nativeHandle, name) }
-                startProtocolPump()
+            synchronized(nativeLock) {
+                if (!nativeClosed) {
+                    linkReady = true
+                    lastNativeRxElapsed = SystemClock.elapsedRealtime()
+                    NativeMeshCore.nativeConnected(nativeHandle, name)
+                    publishSnapshotLocked(readLiveSnapshotLocked())
+                }
+            }
+            // Launch on the ViewModel's dispatcher; restart if a previous pump ended.
+            viewModelScope.launch { if (!nativeClosed) startProtocolPump() }
+        },
+        onFrame = { bytes ->
+            synchronized(nativeLock) {
+                if (!nativeClosed && linkReady) {
+                    NativeMeshCore.nativeOnFrame(nativeHandle, bytes)
+                    lastNativeRxElapsed = SystemClock.elapsedRealtime()
+                }
             }
         },
-        onFrame = { bytes -> synchronized(nativeLock) { if (!nativeClosed) NativeMeshCore.nativeOnFrame(nativeHandle, bytes) } },
         onDiagnostics = { diagnostics -> _bleDiagnostics.value = diagnostics },
         onDisconnected = { reason ->
             synchronized(nativeLock) {
                 if (!nativeClosed) {
+                    linkReady = false
                     NativeMeshCore.nativeDisconnected(nativeHandle)
-                    _snapshot.value = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
+                    publishSnapshotLocked(readLiveSnapshotLocked())
                 }
             }
             _transportState.value = reason
@@ -128,6 +172,43 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     init {
+        // Serialized, bounded history work. Failures cannot stop radio processing.
+        viewModelScope.launch(Dispatchers.IO) {
+            for (command in historyCommands) {
+                when (command) {
+                    is HistoryCommand.Load -> {
+                        val loaded = runCatching { synchronized(historyStore) { historyStore.load(command.key) } }
+                        synchronized(nativeLock) {
+                            if (!nativeClosed && command.generation == historyGeneration && command.key == historyKey) {
+                                loaded.onSuccess { saved ->
+                                    historyCache = mergeConversationHistory(saved, historyCache)
+                                    _historyStatus.value = "Local history loaded"
+                                }.onFailure {
+                                    _historyStatus.value = "History load failed: ${it.javaClass.simpleName}"
+                                }
+                                // Live updates still work even when reading disk failed.
+                                historyLoaded = true
+                                lastQueuedHistory = null
+                            }
+                        }
+                    }
+                    is HistoryCommand.Save -> {
+                        try {
+                            synchronized(historyStore) { historyStore.save(command.key, command.conversations) }
+                            _historyStatus.value = "Local history saved"
+                        } catch (error: Exception) {
+                            _historyStatus.value = "History save failed: ${error.javaClass.simpleName}"
+                            delay(2_000)
+                            synchronized(nativeLock) {
+                                if (command.key == historyKey) lastQueuedHistory = null
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        startProtocolPump()
+
         viewModelScope.launch {
             nodeStoreMutex.withLock {
                 try {
@@ -247,30 +328,75 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             _transportState.value = "Could not resolve selected Bluetooth device"
             return
         }
+        lastAddress = address
+        lastName = name
+        synchronized(nativeLock) {
+            if (nativeClosed) return
+            // Stop the old protocol session BEFORE opening a replacement GATT.
+            linkReady = false
+            NativeMeshCore.nativeDisconnected(nativeHandle)
+            publishSnapshotLocked(readLiveSnapshotLocked())
+        }
         ble.connect(device, name)
+        startProtocolPump()
+    }
+
+    fun reconnect() {
+        val address = lastAddress ?: return
+        connect(address, lastName)
     }
 
     fun disconnect() {
+        synchronized(nativeLock) {
+            if (nativeClosed) return
+            linkReady = false
+            NativeMeshCore.nativeDisconnected(nativeHandle)
+            publishSnapshotLocked(readLiveSnapshotLocked())
+        }
         ble.disconnect()
-        synchronized(nativeLock) { NativeMeshCore.nativeDisconnected(nativeHandle) }
         _transportState.value = "Radio disconnected"
-        synchronized(nativeLock) { _snapshot.value = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle)) }
+    }
+
+    // A saved direct conversation may not yet exist in a fresh native session.
+    // Only reopen it against a unique full contact key reported by this radio.
+    private fun ensureDirectConversationLocked(conversationId: String): Boolean {
+        if (!conversationId.startsWith("d:")) return true
+        val prefix = conversationId.removePrefix("d:")
+        if (prefix.length != 12) return false
+        val matches = _snapshot.value.contacts.filter { it.key.startsWith(prefix, ignoreCase = true) }
+        val contact = matches.singleOrNull() ?: return false
+        return NativeMeshCore.nativeOpenDm(nativeHandle, contact.key) == conversationId
     }
 
     fun sendText(conversationId: String, text: String): Boolean = synchronized(nativeLock) {
-        if (nativeClosed || _snapshot.value.stateName != "Connected") return@synchronized false
-        NativeMeshCore.nativeSendText(nativeHandle, conversationId, text)
+        if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected" ||
+            text.isBlank()) return@synchronized false
+        if (!ensureDirectConversationLocked(conversationId)) return@synchronized false
+        val accepted = NativeMeshCore.nativeSendText(nativeHandle, conversationId, text)
+        publishSnapshotLocked(readLiveSnapshotLocked())
+        accepted
     }
 
     fun openDirectMessage(contactKey: String): String = synchronized(nativeLock) {
-        if (nativeClosed) return@synchronized ""
-        NativeMeshCore.nativeOpenDm(nativeHandle, contactKey).also {
-            if (it.isNotBlank()) _snapshot.value = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
+        if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected") return@synchronized ""
+        NativeMeshCore.nativeOpenDm(nativeHandle, contactKey).also { id ->
+            if (id.isNotBlank()) {
+                NativeMeshCore.nativeMarkRead(nativeHandle, id)
+                historyCache = historyCache.map { if (it.id == id) it.copy(unread = 0) else it }
+                publishSnapshotLocked(readLiveSnapshotLocked())
+            }
         }
     }
 
     fun markRead(conversationId: String) = synchronized(nativeLock) {
-        if (!nativeClosed) NativeMeshCore.nativeMarkRead(nativeHandle, conversationId)
+        if (!nativeClosed) {
+            if (linkReady && _snapshot.value.stateName == "Connected") {
+                ensureDirectConversationLocked(conversationId)
+                NativeMeshCore.nativeMarkRead(nativeHandle, conversationId)
+            }
+            historyCache = historyCache.map { if (it.id == conversationId) it.copy(unread = 0) else it }
+            publishSnapshotLocked(readLiveSnapshotLocked())
+        }
     }
 
     fun setFavorite(contactKey: String, favorite: Boolean) = synchronized(nativeLock) {
@@ -294,86 +420,107 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun startProtocolPump() {
-        if (pumpStarted) return
-        pumpStarted = true
-        viewModelScope.launch {
+        if (pumpJob?.isActive == true || nativeClosed) return
+        pumpJob = viewModelScope.launch {
             var lastTick = 0L
+            var lastHealth = 0L
+            var failures = 0
             while (isActive) {
-                val now = System.currentTimeMillis()
-                synchronized(nativeLock) {
-                    if (nativeClosed) return@launch
-                    if (now - lastTick >= 500) {
-                        NativeMeshCore.nativeTick(nativeHandle)
-                        lastTick = now
-                    }
-                    for (i in 0 until 16) {
-                        val frame = NativeMeshCore.nativePollOutgoing(nativeHandle) ?: break
-                        ble.sendFrame(frame)
-                    }
-                    val liveSnapshot = parseSnapshot(NativeMeshCore.nativeSnapshot(nativeHandle))
-                    val radioKey = listOf(liveSnapshot.selfName, liveSnapshot.deviceName)
-                        .filter { it.isNotBlank() }.joinToString("|")
-                    if (radioKey.isNotBlank()) {
-                        if (historyLoadedForRadio != radioKey) {
-                            val saved = historyStore.load(radioKey)
-                            _snapshot.value = mergeHistory(liveSnapshot, saved)
-                            historyLoadedForRadio = radioKey
-                        } else {
-                            _snapshot.value = mergeHistory(liveSnapshot, _snapshot.value.conversations)
-                        }
-                        val current = _snapshot.value
-                        val signature = buildString {
-                            append(radioKey)
-                            current.conversations.forEach { conversation ->
-                                append('|').append(conversation.id).append(':').append(conversation.messages.size)
-                                conversation.messages.forEach { message ->
-                                    append(';').append(message.timestamp).append('/').append(message.who)
-                                        .append('/').append(message.text).append('/').append(message.status)
-                                }
+                try {
+                    val elapsed = SystemClock.elapsedRealtime()
+                    synchronized(nativeLock) {
+                        if (nativeClosed) return@launch
+                        if (linkReady) {
+                            if (elapsed - lastTick >= 500) {
+                                NativeMeshCore.nativeTick(nativeHandle)
+                                lastTick = elapsed
+                            }
+                            for (i in 0 until 16) {
+                                val frame = NativeMeshCore.nativePollOutgoing(nativeHandle) ?: break
+                                ble.sendFrame(frame)
                             }
                         }
-                        if (signature != lastHistorySignature) {
-                            historyStore.save(radioKey, current.conversations)
-                            lastHistorySignature = signature
+                        // Always publish, even if the identity is empty, a parse
+                        // fails, or local chat history is unavailable.
+                        publishSnapshotLocked(readLiveSnapshotLocked())
+                        val drainedEvents = NativeMeshCore.nativeDrainEvents(nativeHandle)
+                            .lineSequence().filter { it.isNotBlank() }.toList()
+                        if (drainedEvents.isNotEmpty()) {
+                            _protocolEvents.value = (_protocolEvents.value + drainedEvents).takeLast(120)
                         }
-                    } else if (liveSnapshot.conversations.isNotEmpty()) {
-                        _snapshot.value = liveSnapshot
+                        if (elapsed - lastHealth >= 1000 || failures > 0) {
+                            val quietSeconds = (elapsed - lastNativeRxElapsed).coerceAtLeast(0L) / 1000
+                            _pumpStatus.value = when {
+                                !linkReady -> "Running — waiting for BLE notification subscription"
+                                quietSeconds >= 90 -> "Running — no radio response for ${quietSeconds}s; reconnect recommended"
+                                else -> "Running — last native RX ${quietSeconds}s ago"
+                            }
+                            lastHealth = elapsed
+                        }
+                        failures = 0
                     }
-                    val drainedEvents = NativeMeshCore.nativeDrainEvents(nativeHandle)
-                        .lineSequence().filter { it.isNotBlank() }.toList()
-                    if (drainedEvents.isNotEmpty()) {
-                        _protocolEvents.value = (_protocolEvents.value + drainedEvents).takeLast(120)
-                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    failures++
+                    _pumpStatus.value = "Protocol pump recovering (${error.javaClass.simpleName}; failure $failures)"
                 }
-                delay(40)
+                val connected = synchronized(nativeLock) { linkReady }
+                delay(if (failures > 0 || !connected) 250 else 40)
             }
         }
     }
 
-    private fun mergeHistory(live: RadioSnapshot, saved: List<RadioConversation>): RadioSnapshot {
-        if (saved.isEmpty()) return live
-        val savedById = saved.associateBy { it.id }
-        val liveById = live.conversations.associateBy { it.id }
-        val ids = (savedById.keys + liveById.keys).toList()
-        val merged = ids.map { id ->
-            val current = liveById[id]
-            val previous = savedById[id]
-            if (current == null) {
-                previous!!
-            } else if (previous == null) {
-                current
-            } else {
-                val messages = (previous.messages + current.messages)
-                    .distinctBy { listOf(it.timestamp.toString(), it.who, it.text) }
-                    .sortedBy { it.timestamp }
-                current.copy(
-                    unread = current.unread,
-                    messageCount = maxOf(current.messageCount, messages.size),
-                    messages = messages
-                )
+    // Called while nativeLock is held. This is in-memory-only: disk requests
+    // are queued, then live radio state is published independently of them.
+    private fun publishSnapshotLocked(live: RadioSnapshot) {
+        if (live.stateName == "Parse error") {
+            _snapshot.value = _snapshot.value.copy(stateName = live.stateName, status = live.status)
+            lastMergedLive = null
+            return
+        }
+        val key = listOf(live.selfName, live.deviceName)
+            .filter { it.isNotBlank() }.joinToString("|")
+        if (live.stateName == "Connected" && key.isNotBlank()) {
+            if (historyKey != key) {
+                historyKey = key
+                historyGeneration++
+                historyLoaded = false
+                historyLoadRequested = false
+                historyCache = emptyList()
+                lastQueuedHistory = null
             }
-        }.sortedWith(compareByDescending<RadioConversation> { it.isChannel }.thenBy { it.id })
-        return live.copy(conversations = merged)
+            if (!historyLoaded && !historyLoadRequested) {
+                historyLoadRequested = historyCommands.trySend(HistoryCommand.Load(key, historyGeneration)).isSuccess
+                if (historyLoadRequested) _historyStatus.value = "Loading local history"
+            }
+        }
+        // Avoid re-merging an ever-growing transcript twenty-five times a
+        // second when neither the raw snapshot nor loaded history changed.
+        val merged = if (live === lastMergedLive && historyCache === lastMergedHistory) {
+            historyCache
+        } else {
+            mergeConversationHistory(historyCache, live.conversations).also {
+                historyCache = it
+                lastMergedLive = live
+                lastMergedHistory = it
+                _snapshot.value = live.copy(conversations = it)
+            }
+        }
+        if (live.stateName != "Syncing" && historyLoaded && key == historyKey && merged != lastQueuedHistory) {
+            if (historyCommands.trySend(HistoryCommand.Save(key, merged)).isSuccess) {
+                lastQueuedHistory = merged
+            }
+        }
+    }
+
+    private fun readLiveSnapshotLocked(): RadioSnapshot {
+        val raw = NativeMeshCore.nativeSnapshot(nativeHandle)
+        if (raw == lastSnapshotJson) lastParsedLive?.let { return it }
+        return parseSnapshot(raw).also {
+            lastSnapshotJson = raw
+            lastParsedLive = it
+        }
     }
 
     private fun parseSnapshot(raw: String): RadioSnapshot = runCatching {
@@ -483,7 +630,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 NativeMeshCore.nativeDestroy(nativeHandle)
             }
         }
-        historyStore.closeStore()
+        historyCommands.close()
+        synchronized(historyStore) { historyStore.closeStore() }
         super.onCleared()
     }
 }

@@ -233,6 +233,10 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeConnected(JNIEnv *env, jo
         std::lock_guard<std::mutex> lock(s->heardMutex);
         ++s->radioSession;
     }
+    {
+        std::lock_guard<std::mutex> lock(s->queueMutex);
+        s->outgoing.clear(); // Never send a frame queued by the previous connection.
+    }
     s->companion.connected();
     s->recordEvent("SESSION startup; state=" + std::string(st::radioStateName(s->companion.state)));
 }
@@ -240,7 +244,12 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeConnected(JNIEnv *env, jo
 extern "C" JNIEXPORT void JNICALL
 Java_org_meshtop_android_meshcore_NativeMeshCore_nativeDisconnected(JNIEnv *, jobject, jlong handle) {
     auto *s = session(handle);
-    if (s) { s->recordEvent("SESSION disconnected"); s->companion.disconnected(); }
+    if (s) {
+        s->recordEvent("SESSION disconnected");
+        s->companion.disconnected();
+        std::lock_guard<std::mutex> lock(s->queueMutex);
+        s->outgoing.clear();
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL

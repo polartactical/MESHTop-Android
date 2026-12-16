@@ -1506,7 +1506,9 @@ void Companion::frame(const uint8_t *d, size_t n) {
       if (n >= 58) {
         txPower = (int8_t)d[2];
         maxTxPower = d[3];
-        selfKey = toHex(d + 4, PUB_KEY);
+        const std::string nextSelfKey = toHex(d + 4, PUB_KEY);
+        if (!selfKey.empty() && selfKey != nextSelfKey) convs.clear();
+        selfKey = nextSelfKey;
         int32_t lat = (int32_t)u32(d + 36), lon = (int32_t)u32(d + 40);
         hasSelfLoc = lat || lon;
         selfLat = lat / 1e6;
