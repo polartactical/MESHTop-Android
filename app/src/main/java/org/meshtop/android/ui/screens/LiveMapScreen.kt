@@ -151,18 +151,24 @@ fun LiveMapScreen(vm: RadioViewModel) {
     }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var storageOpen by rememberSaveable { mutableStateOf(false) }
+    var activityKey by remember { mutableStateOf<String?>(null) }
+    var forgetKey by remember { mutableStateOf<String?>(null) }
     // Keep an explicit search focus through subsequent live adverts until Fit visible is tapped.
     var searchFocused by remember { mutableStateOf(false) }
 
-    val currentRecords = remember(snapshot.stateName, snapshot.contacts, snapshot.heardPackets) {
-        locatedNodesFromSnapshot(snapshot)
+    val removalCutoffs = remember(archive.forgottenAt, snapshot.contactRemovals) {
+        mergeRemovalCutoffs(archive.forgottenAt, snapshot.contactRemovals)
     }
-    val nodes = remember(currentRecords, archive.nodes, favoriteOverrides, snapshot.stateName, snapshot.contacts) {
+    val currentRecords = remember(snapshot.stateName, snapshot.contacts, snapshot.heardPackets, removalCutoffs) {
+        locatedNodesFromSnapshot(snapshot, removalCutoffs)
+    }
+    val nodes = remember(currentRecords, archive.nodes, favoriteOverrides, snapshot.stateName, snapshot.contacts, removalCutoffs) {
         val currentByKey = currentRecords.associateBy { it.key }
         val contactsByKey = if (snapshot.stateName == "Connected") {
             snapshot.contacts.associateBy { it.key.trim().lowercase() }
         } else emptyMap()
-        val byKey = archive.nodes.associateBy { it.key }.toMutableMap()
+        val byKey = archive.nodes.filter { afterForget(it.key, it.locationAt, removalCutoffs) }
+            .associateBy { it.key }.toMutableMap()
         currentRecords.forEach { record ->
             val previous = byKey[record.key]
             byKey[record.key] = if (previous == null) record else mergeLocatedNode(previous, record)
@@ -546,9 +552,9 @@ fun LiveMapScreen(vm: RadioViewModel) {
             title = { Text("Stored map nodes") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${archive.nodes.size} saved locations on this device.")
+                    Text("${archive.nodes.size} saved locations · ${archive.signalHistory.values.sumOf { it.size }} signal samples.")
                     Text(
-                        "Clearing deletes saved locations only. Nodes currently reported by the connected radio remain on the map. New or changed observations can be saved again. Map favorites and chat history are kept.",
+                        "Clearing deletes saved locations and signal history. Nodes currently reported by the connected radio remain on the map. New or changed observations can be saved again. Map favorites and chat history are kept.",
                         color = MapMuted, fontSize = 12.sp
                     )
                     if (archive.loading || archive.clearing) {
@@ -594,7 +600,12 @@ fun LiveMapScreen(vm: RadioViewModel) {
     LaunchedEffect(nodes, selectedKey) {
         if (selectedKey != null && nodes.none { it.key == selectedKey }) selectedKey = null
     }
+    LaunchedEffect(nodes, activityKey, forgetKey) {
+        if (activityKey != null && nodes.none { it.key == activityKey }) activityKey = null
+        if (forgetKey != null && nodes.none { it.key == forgetKey }) forgetKey = null
+    }
     nodes.firstOrNull { it.key == selectedKey }?.let { node ->
+        val latestSignal = archive.signalHistory[node.key]?.firstOrNull()
         AlertDialog(
             onDismissRequest = { selectedKey = null },
             containerColor = Color(0xFF192328),
@@ -602,7 +613,8 @@ fun LiveMapScreen(vm: RadioViewModel) {
             textContentColor = Color.White,
             title = { Text(node.name) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(node.role.title + if (node.favorite) " · ★ Favorite" else "")
                     Text("Coordinates: ${"%.5f".format(node.latitude)}, ${"%.5f".format(node.longitude)}")
                     Text("Public key: ${node.key.take(12)}${if (node.key.length > 12) "…" else ""}")
@@ -613,6 +625,23 @@ fun LiveMapScreen(vm: RadioViewModel) {
                             color = MapMuted, fontSize = 11.sp)
                     } else {
                         Text("Location timestamp: unknown", color = MapMuted, fontSize = 11.sp)
+                    }
+                    if (latestSignal != null) {
+                        Text("Last heard: ${formatNodeTime(latestSignal.receivedAt)}", color = MapMuted, fontSize = 11.sp)
+                        Text("Receiver: ${latestSignal.rssi} dBm · ${"%.1f".format(latestSignal.snr)} dB SNR",
+                            color = Color.White, fontSize = 12.sp)
+                    } else {
+                        Text("Last heard: no saved advert readings", color = MapMuted, fontSize = 11.sp)
+                    }
+                    TextButton(onClick = {
+                        selectedKey = null
+                        activityKey = node.key
+                    }) { Text("Activity & signal history", color = MapTeal) }
+                    if (node.cached) {
+                        TextButton(onClick = {
+                            selectedKey = null
+                            forgetKey = node.key
+                        }) { Text("Forget cached node", color = Color(0xFFFFB4AB)) }
                     }
                     Text("Map favorites are saved on this device.", color = MapMuted, fontSize = 11.sp)
                 }
@@ -632,6 +661,85 @@ fun LiveMapScreen(vm: RadioViewModel) {
             }
         )
     }
+    nodes.firstOrNull { it.key == activityKey }?.let { node ->
+        NodeActivityDialog(node, archive.signalHistory[node.key].orEmpty()) { activityKey = null }
+    }
+
+    nodes.firstOrNull { it.key == forgetKey }?.let { node ->
+        AlertDialog(
+            onDismissRequest = { forgetKey = null },
+            containerColor = Color(0xFF192328),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = { Text("Forget cached node?") },
+            text = {
+                Text("Remove ${node.name}'s saved location and signal history from this device? " +
+                    "This does not remove a radio contact or the local favorite preference. " +
+                    "A new valid advert can rediscover the node.")
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    forgetKey = null
+                    vm.forgetStoredNode(node.key)
+                }) { Text("Forget node", color = Color(0xFFFFB4AB)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { forgetKey = null }) { Text("Cancel", color = MapTeal) }
+            }
+        )
+    }
+
+}
+
+private fun formatNodeTime(at: Long): String =
+    DateFormat.getDateTimeInstance().format(Date(at))
+
+@Composable
+private fun NodeActivityDialog(
+    node: MapNode,
+    samples: List<NodeSignalSample>,
+    onDismiss: () -> Unit
+) {
+    val latest = samples.firstOrNull()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF192328),
+        titleContentColor = Color.White,
+        textContentColor = Color.White,
+        title = { Text("${node.name} · activity", maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Text("${node.role.title} · ${samples.size} retained receptions",
+                    color = MapTeal, fontSize = 12.sp)
+                if (latest == null) {
+                    Text("No signal readings yet. Measurements are recorded when this app hears an advert for a located node.",
+                        color = MapMuted, fontSize = 12.sp)
+                } else {
+                    Text("Last heard: ${formatNodeTime(latest.receivedAt)}", color = Color.White, fontSize = 12.sp)
+                    Text("Latest RSSI: ${latest.rssi} dBm  ·  SNR: ${"%.1f".format(latest.snr)} dB",
+                        color = Color.White, fontSize = 12.sp)
+                    Text("RSSI range: ${samples.minOf { it.rssi }} to ${samples.maxOf { it.rssi }} dBm",
+                        color = MapMuted, fontSize = 11.sp)
+                    Text("Receiver readings describe the last RF hop, not necessarily the originating node for relayed traffic.",
+                        color = MapMuted, fontSize = 11.sp)
+                    LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                        items(samples) { sample ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                Text(formatNodeTime(sample.receivedAt), color = MapMuted, fontSize = 11.sp)
+                                Text("${sample.rssi} dBm · ${"%.1f".format(sample.snr)} dB SNR · ${if (sample.flood) "Flood" else "Direct"}",
+                                    color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+                Text("Local history: up to 100 readings per node, 4096 total. No location history.",
+                    color = MapMuted, fontSize = 10.sp)
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = MapTeal) }
+        }
+    )
 }
 
 private fun fitMapNodes(map: MapLibreMap, mapView: MapView, nodes: List<MapNode>) {
