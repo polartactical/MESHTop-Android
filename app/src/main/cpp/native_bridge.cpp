@@ -34,6 +34,7 @@ struct NativeSession {
     struct HeardPacketRecord { st::HeardPkt packet; int64_t receivedAt = 0; };
     std::mutex heardMutex;
     std::deque<HeardPacketRecord> heardPackets;
+    std::deque<std::pair<std::string, int64_t>> contactRemovals;
 
     void recordEvent(const std::string &message) {
         std::lock_guard<std::mutex> lock(eventMutex);
@@ -69,6 +70,13 @@ struct NativeSession {
         companion.onMessage = [this](const st::Conv &, const st::RMsg &) {
             std::lock_guard<std::mutex> lock(stateMutex);
             changed = true;
+        };
+        companion.onContactRemoved = [this](const std::string &key) {
+            if (key.empty()) return;
+            std::lock_guard<std::mutex> lock(heardMutex);
+            const auto at = companion.nowMs();
+            contactRemovals.emplace_back(key, at);
+            while (contactRemovals.size() > 80) contactRemovals.pop_front();
         };
         companion.onHeard = [this](const st::HeardPkt &packet) {
             std::lock_guard<std::mutex> lock(heardMutex);
@@ -437,6 +445,16 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
               << ",\"channel\":" << jsonQuote(packet.channel)
               << ",\"sender\":" << jsonQuote(packet.sender)
               << ",\"srcHash\":" << packet.srcHash << '}';
+        }
+    }
+    o << "],\"contactRemovals\":[";
+    {
+        std::lock_guard<std::mutex> lock(s->heardMutex);
+        bool first = true;
+        for (const auto &removal : s->contactRemovals) {
+            if (!first) o.put(',');
+            first = false;
+            o << "{\"key\":" << jsonQuote(removal.first) << ",\"at\":" << removal.second << '}';
         }
     }
     o << "]}";

@@ -449,7 +449,7 @@ private fun RepeaterScreen(
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
             title = { Text("Remove repeater?") },
-            text = { Text("Remove ${contact.name.ifBlank { contact.key.take(12) }} from this radio's contacts?") },
+            text = { Text("Remove ${contact.name.ifBlank { contact.key.take(12) }} from this radio's contacts and forget its saved map location and signal history? A new valid advert can rediscover it.") },
             confirmButton = {
                 TextButton(onClick = { confirmRemove = false; vm.removeContact(contact.key); onBack() }) { Text("Remove", color = Amber) }
             },
