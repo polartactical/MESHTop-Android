@@ -233,6 +233,7 @@ class Companion {
   std::function<void(uint8_t *, size_t)> randomBytes;  // for new private channel keys
   std::function<void(const std::string &)> log;        // optional: one-line diagnostics (the panel prints them)
   std::function<void(const HeardPkt &)> onHeard;       // optional: every packet your radio hears (radio-only mode)
+  std::function<void(const std::string &)> onContactRemoved; // confirmed removal, not a request
   std::function<void(const Conv &, const RMsg &)> onStore;  // optional: a message to keep (sent or received)
 
   // "Leave messages for my phone": don't collect messages from the radio's inbox, so the phone app still
