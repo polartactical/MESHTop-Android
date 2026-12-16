@@ -92,4 +92,43 @@ class NodeArchiveTest {
         assertEquals(true, record.radioFavorite)
         assertEquals("Advert", record.source)
     }
+    @Test fun removalCutoffRejectsOldContactAndAdvertButAllowsNewAdvert() {
+        val cutoffs = mapOf("aabb" to 2000L)
+        assertTrue(locatedNodesFromSnapshot(
+            snapshot(listOf(contact()), listOf(advert())), cutoffs
+        ).isEmpty())
+        val rediscovered = locatedNodesFromSnapshot(
+            snapshot(listOf(contact()), listOf(advert(time = 2001L))), cutoffs
+        ).single()
+        assertEquals(2001L, rediscovered.locationAt)
+        assertEquals("Advert", rediscovered.source)
+    }
+
+    @Test fun removalCutoffsAreNormalizedAndNeverMoveBackwards() {
+        val result = mergeRemovalCutoffs(
+            mapOf("aabb" to 2000L),
+            listOf(NodeRemoval("AABB", 1500L), NodeRemoval("AaBb", 2500L))
+        )
+        assertEquals(mapOf("aabb" to 2500L), result)
+        assertFalse(afterForget("aabb", 2500L, result))
+        assertTrue(afterForget("aabb", 2501L, result))
+    }
+
+    @Test fun signalSamplesUseOnlyFullAdvertKeysAndDeduplicateSnapshotReplays() {
+        val fullKey = "ab".repeat(32)
+        val first = advert(key = fullKey.uppercase(), time = 3000L)
+        val relayed = first.copy(receivedAt = 3001L, flood = true, rssi = -88, snr = 3.5)
+        val samples = advertSignalSamples(listOf(
+            first, first, relayed,
+            first.copy(key = "ab"),
+            first.copy(type = 2),
+            first.copy(snr = Double.NaN)
+        ))
+        assertEquals(2, samples.size)
+        assertTrue(samples.all { it.key == fullKey })
+        assertEquals(-88, samples.single { it.flood }.rssi)
+        assertEquals(3.5, samples.single { it.flood }.snr, 0.0)
+        assertEquals(first.id, samples.single { it.flood }.packetId)
+    }
+
 }
