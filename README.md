@@ -53,3 +53,7 @@ This runs the upstream fake-radio protocol regression test. It does not replace 
 - `LICENSE`: upstream MIT licence.
 - `CREDITS-UPSTREAM.md`: upstream third-party credits and licence inventory.
 - `UPSTREAM_NOTICES.md`: project-specific reuse notes.
+
+## Offline map pack creator (desktop)
+
+The independent [MESHTop Map Pack Creator](tools/map-pack-creator/README.md) selects a region and renders Android-compatible raster PMTiles from a local Protomaps map archive or an official regional archive extract. It includes a Windows setup script, a region-selection GUI, a command-line interface, and a network-free synthetic test fixture. No Android application build is required to use the creator.
