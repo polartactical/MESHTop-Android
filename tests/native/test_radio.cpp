@@ -24,6 +24,9 @@ struct FakeRadio {
   bool oldFirmware = false;  // before 1.14: no path hash mode
   uint8_t hashMode = 0;
   bool dropNextOk = false;  // the radio saves the channel but its "OK" never arrives
+  bool rejectNextAdvert = false;
+  bool dropNextAdvertReply = false;
+  std::vector<std::vector<uint8_t>> adverts;
   std::deque<std::vector<uint8_t>> toRadio;
   Companion *c = nullptr;
 
@@ -54,6 +57,13 @@ struct FakeRadio {
         break;
       case 10:
         reply({10});
+        break;
+      case 7:  // send self advert: byte 1 = direct (0) / flood (1)
+        adverts.push_back(f);
+        if (dropNextAdvertReply) dropNextAdvertReply = false;
+        else if (rejectNextAdvert) { rejectNextAdvert = false; reply({1, 6}); }
+        else if (f.size() == 2 && f[1] <= 1) reply({0});
+        else reply({1, 2});
         break;
       case 20:
         reply({12, 0x10, 0x0F, 0, 0, 0, 0, 0, 0, 0, 0});
@@ -117,7 +127,9 @@ int main() {
   r.name[1] = "#NWBurbs";
   memcpy(r.key[1], nw, 16);
 
+  check(!c.sendAdvert(false) && r.toRadio.empty(), "no self advert while offline");
   c.connected();
+  check(!c.sendAdvert(true), "no self advert while syncing");
   r.run();
   check(c.channelsReady() && c.channels.size() == 2, "the channel list is read from the radio");
 
@@ -179,6 +191,48 @@ int main() {
   c.setPathHashSize(2);
   r.run();
   check(r.hashMode == 2, "...and nothing is sent to it");
+
+  // Self advert mode and outcome: verify the exact command frame and that
+  // only a requested advert is sent, never a retry or duplicate on reconnect.
+  check(c.sendAdvert(false) && c.advertState == ADVERT_PENDING && !c.advertFlood,
+        "manual direct advert queues");
+  check(!c.sendAdvert(true), "second advert blocked while pending");
+  r.run();
+  check(r.adverts.size() == 1 && r.adverts.back() == std::vector<uint8_t>({7, 0}),
+        "direct advert command has mode 0");
+  check(c.advertState == ADVERT_ACCEPTED, "radio OK accepts direct advert (not a delivery receipt)");
+
+  check(c.sendAdvert(true) && c.advertState == ADVERT_PENDING && c.advertFlood,
+        "manual flood advert queues");
+  r.run();
+  check(r.adverts.size() == 2 && r.adverts.back() == std::vector<uint8_t>({7, 1}),
+        "flood advert command has mode 1");
+  check(c.advertState == ADVERT_ACCEPTED, "radio OK accepts flood advert");
+
+  r.rejectNextAdvert = true;
+  check(c.sendAdvert(false), "advert may be retried manually after completion");
+  r.run();
+  check(c.advertState == ADVERT_REJECTED && c.advertErrorCode == 6, "radio error reported");
+
+  r.dropNextAdvertReply = true;
+  check(c.sendAdvert(true), "advert waits for radio response");
+  r.run();
+  r.reply({0x80});  // unsolicited advert push must not complete the in-flight command
+  check(c.advertState == ADVERT_PENDING, "unsolicited push cannot accept an advert");
+  T += 9000;
+  c.tick();
+  r.run();
+  check(c.advertState == ADVERT_TIMEOUT && r.adverts.size() == 4,
+        "timeout shown and no auto-retry");
+
+  r.dropNextAdvertReply = true;
+  check(c.sendAdvert(false), "new manual advert after timeout");
+  r.run();
+  c.disconnected();
+  check(c.advertState == ADVERT_DISCONNECTED && !c.sendAdvert(true), "pending advert interrupted by disconnect");
+  c.connected();
+  r.run();
+  check(c.advertState == ADVERT_IDLE && r.adverts.size() == 5, "reconnect does not retry advert");
 
   printf(fails ? "RADIO TESTS FAILED (%d)\n" : "RADIO TESTS OK\n", fails);
   return fails ? 1 : 0;

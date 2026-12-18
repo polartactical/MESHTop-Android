@@ -46,7 +46,9 @@
 - PR #21–23: route resolution and simulation, back/landscape and radio/message recovery; basic hardware acceptance reported, multi-hop repeater validation remains pending.
 - PR #24: offline raster PMTiles importer, online/radio-only fallback and basemap selector merged. User confirmed real offline rendering.
 - PR #25: independent Map Pack Creator 0.1.0 confirmed working and held stable.
-- PR #26: local My Nodes watchlist and advert-quiet indicators. Local testing pending; no build or tests run by the contributor. CoreScope and background notifications remain deferred.
+- PR #26: local My Nodes watchlist and advert-quiet indicators merged; user confirmed functional acceptance. CoreScope and background notifications remain deferred.
+- PR #27: manual direct/flood self adverts via the existing companion command queue; local validation pending.
+- Next planned: local packet activity analytics (traffic over time, packet type/routing breakdown, signal statistics, observation periods and export).
 
 ## Deferred
 - Persistent chat history debugging remains on the backburner; the 0.3.1 persistence implementation is not considered fully working.

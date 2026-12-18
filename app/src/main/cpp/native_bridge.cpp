@@ -327,6 +327,14 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSendText(JNIEnv *env, job
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSendAdvert(JNIEnv *, jobject, jlong handle, jboolean flood) {
+    auto *s = session(handle);
+    if (!s || !s->companion.sendAdvert(flood == JNI_TRUE)) return JNI_FALSE;
+    s->recordEvent(flood == JNI_TRUE ? "ADVERT queued: flood" : "ADVERT queued: direct");
+    return JNI_TRUE;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_meshtop_android_meshcore_NativeMeshCore_nativeOpenDm(JNIEnv *env, jobject, jlong handle, jstring contactKey) {
     auto *s = session(handle);
@@ -395,6 +403,9 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
       << ",\"selfLatitude\":" << (c.selfInfoValid && c.hasSelfLoc ? c.selfLat : 0.0)
       << ",\"selfLongitude\":" << (c.selfInfoValid && c.hasSelfLoc ? c.selfLon : 0.0)
       << ",\"radioSession\":" << s->radioSession
+      << ",\"advertState\":" << static_cast<int>(c.advertState)
+      << ",\"advertFlood\":" << (c.advertFlood ? "true" : "false")
+      << ",\"advertErrorCode\":" << c.advertErrorCode
       << ",\"firmware\":" << jsonQuote(c.fwVersion)
       << ",\"batteryMv\":" << c.battMv << ",\"contacts\":[";
     for (size_t i = 0; i < c.contacts.size(); ++i) {

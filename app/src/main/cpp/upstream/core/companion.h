@@ -14,6 +14,8 @@
 namespace st {
 
 enum RadioState : uint8_t { R_OFF = 0, R_SCANNING, R_CONNECTING, R_PAIRING, R_SYNCING, R_READY, R_ERROR };
+// Local command outcome, not remote delivery or proof of an actual RF transmission.
+enum AdvertSendState : uint8_t { ADVERT_IDLE = 0, ADVERT_PENDING, ADVERT_ACCEPTED, ADVERT_REJECTED, ADVERT_TIMEOUT, ADVERT_DISCONNECTED, ADVERT_UNEXPECTED };
 const char *radioStateName(RadioState s);
 
 enum ContactType : uint8_t { CT_NONE = 0, CT_CHAT = 1, CT_REPEATER = 2, CT_ROOM = 3, CT_SENSOR = 4 };
@@ -217,6 +219,9 @@ class Companion {
   bool statsUnsupported = false;
   DiscoverRun discovery;
   bool selfInfoValid = false;
+  AdvertSendState advertState = ADVERT_IDLE;
+  bool advertFlood = false;
+  int advertErrorCode = -1;
   std::vector<RContact> contacts;
   std::vector<RChannel> channels;  // configured slots only
   std::vector<Conv> convs;         // channels first (by index), then DMs (most recent first)
@@ -252,7 +257,7 @@ class Companion {
 
   // messaging
   bool sendText(const std::string &convId, const std::string &text);
-  void sendAdvert(bool flood = true);
+  bool sendAdvert(bool flood = true);  // queues one self advert when ready; result in advertState
   void syncNow();
   Conv *conv(const std::string &id);
   Conv &openDm(const RContact &c);  // creates the conversation if needed
