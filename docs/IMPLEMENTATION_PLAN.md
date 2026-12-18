@@ -49,7 +49,8 @@
 - PR #26: local My Nodes watchlist and advert-quiet indicators merged; user confirmed functional acceptance. CoreScope and background notifications remain deferred.
 - PR #27: manual direct/flood self adverts via the existing companion command queue; user confirmed working and merged.
 - PR #28: floating right-edge map menus; no viewport resize, collapse on outside tap/Back, preserve filters and existing map actions. Merged.
-- PR #29: local packet activity analytics in FEED; per-link reception sequences, bounded 10,000-record memory history, 5/15/60-minute and session windows, packet type/routing breakdown, RSSI/SNR statistics and user-selected CSV export. Device acceptance pending.
+- PR #29: local packet activity analytics in FEED; user reported functions working, full one-hour observation remains to be confirmed.
+- PR #30: persistent app-private SQLite traffic archive; separate Live session/Saved history views, 24-hour, 7-day and 30-day windows, configurable age and row caps, confirmed clear, CSV streaming and background IO queue. Local acceptance pending.
 
 ## Deferred
 - Persistent chat history debugging remains on the backburner; the 0.3.1 persistence implementation is not considered fully working.

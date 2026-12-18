@@ -29,7 +29,10 @@ data class TrafficHistory(
  * Only the newest link is retained, including after disconnect. The old
  * native feed remains intact; previous-session records cannot leak into analytics.
  */
-internal class TrafficRecorder(private val limit: Int = TRAFFIC_HISTORY_LIMIT) {
+internal class TrafficRecorder(
+    private val limit: Int = TRAFFIC_HISTORY_LIMIT,
+    private val onReceptions: (Long, List<TrafficObservation>) -> Unit = { _, _ -> }
+) {
     init { require(limit > 0) }
     private val samples = ArrayDeque<TrafficObservation>()
     private var session = 0L
@@ -57,20 +60,24 @@ internal class TrafficRecorder(private val limit: Int = TRAFFIC_HISTORY_LIMIT) {
             endedAt = now
             changed = true
         }
+        val fresh = mutableListOf<TrafficObservation>()
         // Native records are in reception sequence order, oldest first.
         for (packet in packets) {
             if (packet.radioSession != session || packet.receptionSequence <= lastSequence) continue
             val sequence = packet.receptionSequence
             gaps += sequence - lastSequence - 1
             lastSequence = sequence
-            samples.addLast(TrafficObservation(sequence, packet.receivedAt, packet.type, packet.flood,
-                if (packet.flood) packet.hops.size else 0, packet.rssi, packet.snr))
+            val observation = TrafficObservation(sequence, packet.receivedAt, packet.type, packet.flood,
+                if (packet.flood) packet.hops.size else 0, packet.rssi, packet.snr)
+            samples.addLast(observation)
+            fresh.add(observation)
             if (samples.size > limit) {
                 samples.removeFirst()
                 evicted++
             }
             changed = true
         }
+        if (fresh.isNotEmpty()) onReceptions(session, fresh)
         if (!changed) return null
         return TrafficHistory(session, startedAt, endedAt, samples.toList(), gaps, evicted)
     }
@@ -113,7 +120,11 @@ internal fun summarizeTraffic(history: TrafficHistory, period: TrafficPeriod, no
     // When old history has rolled off, avoid plotting the evicted interval as silent traffic.
     val oldest = history.observations.minOfOrNull { it.receivedAt }
     val start = if (history.evicted > 0 && oldest != null) maxOf(requestedStart, oldest.coerceAtMost(end)) else requestedStart
-    val samples = history.observations.filter { it.receivedAt in start..end }
+    return summarizeObservations(history.observations.filter { it.receivedAt in start..end }, start, end)
+}
+
+/** Caller supplies exactly the observations inside the stated window. */
+internal fun summarizeObservations(samples: List<TrafficObservation>, start: Long, end: Long): TrafficWindow {
     val span = (end - start).coerceAtLeast(1)
     val bins = IntArray(TRAFFIC_BUCKETS)
     for (sample in samples) {
