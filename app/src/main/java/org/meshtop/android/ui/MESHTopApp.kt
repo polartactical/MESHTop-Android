@@ -30,7 +30,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
 import org.meshtop.android.ble.NearbyRadio
 import org.meshtop.android.ui.screens.RadioViewModel
 import org.meshtop.android.ui.screens.RadioConversation
@@ -38,6 +45,8 @@ import org.meshtop.android.ui.screens.RadioMessage
 import org.meshtop.android.ui.screens.RadioContact
 import org.meshtop.android.ui.screens.LiveMapScreen
 import org.meshtop.android.ui.screens.PacketFeedScreen
+import org.meshtop.android.ui.screens.MyNodesScreen
+import org.meshtop.android.ui.screens.MyNodesViewModel
 import org.meshtop.android.BuildConfig
 import java.text.DateFormat
 import java.util.Date
@@ -53,6 +62,30 @@ private val tabs = listOf("MAP", "FEED", "CHATTER", "MY NODES", "MESH", "STATUS"
 @Composable
 fun MESHTopApp(vm: RadioViewModel = viewModel()) {
     var selected by rememberSaveable { mutableStateOf("MAP") }
+    val watches: MyNodesViewModel = viewModel()
+    val quietCount by remember(watches) {
+        watches.state.map { it.quietCount }.distinctUntilChanged()
+    }.collectAsState(initial = 0)
+    val owner = LocalLifecycleOwner.current
+    DisposableEffect(owner, watches) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> watches.setForeground(true)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> watches.setForeground(false)
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(observer)
+        watches.setForeground(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+        onDispose {
+            owner.lifecycle.removeObserver(observer)
+            watches.setForeground(false)
+        }
+    }
+    LaunchedEffect(vm, watches) {
+        combine(vm.snapshot, vm.nodeArchive) { radio, archive -> radio to archive }
+            .collect { (radio, archive) -> watches.observe(radio, archive) }
+    }
     val icons = listOf(Icons.Default.Map, Icons.Default.List, Icons.Default.Forum, Icons.Default.Hub, Icons.Default.Message, Icons.Default.MonitorHeart)
 
     // Child handlers (conversation/contact details and simulation) have priority.
@@ -67,7 +100,7 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                 if (!useRail) {
                     NavigationBar(containerColor = Panel) {
                         tabs.forEachIndexed { index, tab ->
-                            NavigationBarItem(selected = selected == tab, onClick = { selected = tab }, icon = { Icon(icons[index], tab) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
+                            NavigationBarItem(selected = selected == tab, onClick = { selected = tab }, icon = { NavigationTabIcon(icons[index], tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
                         }
                     }
                 }
@@ -86,7 +119,7 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 tabs.forEachIndexed { index, tab ->
-                                    NavigationRailItem(selected = selected == tab, onClick = { selected = tab }, icon = { Icon(icons[index], tab) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
+                                    NavigationRailItem(selected = selected == tab, onClick = { selected = tab }, icon = { NavigationTabIcon(icons[index], tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
                                 }
                             }
                         }
@@ -99,12 +132,27 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                             Spacer(Modifier.height(if (useRail) 18.dp else 14.dp))
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            MainPage(selected, vm)
+                            MainPage(selected, vm, watches)
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun NavigationTabIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    tab: String,
+    quietCount: Int
+) {
+    if (tab == "MY NODES" && quietCount > 0) {
+        BadgedBox(badge = { Badge(containerColor = Amber, contentColor = Ink) {
+            Text(if (quietCount > 99) "99+" else quietCount.toString())
+        } }) { Icon(icon, "$tab, $quietCount quiet") }
+    } else {
+        Icon(icon, tab)
     }
 }
 
@@ -122,14 +170,14 @@ private fun Header() {
 }
 
 @Composable
-private fun MainPage(page: String, vm: RadioViewModel) {
+private fun MainPage(page: String, vm: RadioViewModel, watches: MyNodesViewModel) {
     when (page) {
         "MESH" -> RadioScreen(vm)
         "STATUS" -> DiagnosticsScreen(vm)
         "MAP" -> LiveMapScreen(vm)
         "FEED" -> PacketFeedScreen(vm)
         "CHATTER" -> PlaceholderScreen("CHATTER", "Regional channel activity from CoreScope will appear here.", Icons.Default.Forum)
-        "MY NODES" -> PlaceholderScreen("MY NODES", "Saved nodes, activity and quiet-node alerts will appear here.", Icons.Default.Hub)
+        "MY NODES" -> MyNodesScreen(watches)
         else -> PlaceholderScreen("RADIO STATUS", "Companion connection, radio health, packet rate and data-source diagnostics.", Icons.Default.MonitorHeart)
     }
 }

@@ -15,8 +15,8 @@ android {
         applicationId = "org.meshtop.android"
         minSdk = 29
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.4.0-24"
+        versionCode = 21
+        versionName = "0.4.0-26"
         buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         externalNativeBuild {

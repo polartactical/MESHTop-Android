@@ -40,6 +40,14 @@
 3. Add filters, map style controls and node selection/details.
 4. Implement and test PMTiles v3 offline map packs, including attribution and storage limits.
 
+## 0.4.0 milestone status
+
+- PR #16: native map markers, categories, map favorites and filters verified on device.
+- PR #21–23: route resolution and simulation, back/landscape and radio/message recovery; basic hardware acceptance reported, multi-hop repeater validation remains pending.
+- PR #24: offline raster PMTiles importer, online/radio-only fallback and basemap selector merged. User confirmed real offline rendering.
+- PR #25: independent Map Pack Creator 0.1.0 confirmed working and held stable.
+- PR #26: local My Nodes watchlist and advert-quiet indicators. Local testing pending; no build or tests run by the contributor. CoreScope and background notifications remain deferred.
+
 ## Deferred
 - Persistent chat history debugging remains on the backburner; the 0.3.1 persistence implementation is not considered fully working.
 
