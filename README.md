@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-28 (collapsible map overlays).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-29 (local radio traffic analytics).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -56,6 +56,14 @@ The MAP screen starts with all menu panels collapsed. Three compact buttons on t
 - **Tools:** search, stored-node management, expandable marker legend and map diagnostics.
 
 Opening or closing controls does not fit the map, change zoom, reload the basemap, recreate native markers, or clear selections. Existing camera and filter behavior remains unchanged; explicit Fit, Search, style changes and new node geometry can still change the camera as before. Offline pack attribution and the simulation warning remain visible with panels closed.
+
+## Local radio traffic analytics (0.4.0-29)
+
+FEED → Analytics shows the retained receive log for the current or most recently disconnected Bluetooth link. Select 5 minutes, 15 minutes, 1 hour or Session. The timeline has 12 equal time bins and updates while listening. Packet-type counts, direct-routed vs flooded receptions (with/without reported hops), and RSSI/SNR min/mean/max describe the same selected interval.
+
+Each valid native heard-packet callback has a per-link reception sequence independent of the payload hash. Repeated snapshots are not new receptions; repeated over-the-air copies are separate receptions. The native FEED and map still use the 80-record log. Analytics keeps the latest 10,000 records in process memory, on every tab. It freezes at disconnect and resets on a new link or app process restart. Sequence gaps and retention evictions are disclosed; counts are observations, not complete RF/network-wide traffic, unique messages, airtime, or deliveries. Window timestamps use the Android device wall clock. Direct routing does not prove a direct RF hop.
+
+Export selected period (CSV) writes a user-selected Android document with the exact retained samples for the shown window. Columns: radio session, reception sequence, received epoch milliseconds, numeric packet type, route, reported flood hop count (blank for direct), RSSI dBm, and SNR dB. No names, message contents, keys, channels, coordinates or hop hashes are exported. Analytics does not transmit, poll extra radio commands, use the internet or add a database. The existing FEED debug export is unchanged.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

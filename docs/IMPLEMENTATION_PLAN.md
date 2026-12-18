@@ -48,8 +48,8 @@
 - PR #25: independent Map Pack Creator 0.1.0 confirmed working and held stable.
 - PR #26: local My Nodes watchlist and advert-quiet indicators merged; user confirmed functional acceptance. CoreScope and background notifications remain deferred.
 - PR #27: manual direct/flood self adverts via the existing companion command queue; user confirmed working and merged.
-- PR #28: floating right-edge map menus; no viewport resize, collapse on outside tap/Back, preserve filters and existing map actions. Local acceptance pending.
-- Next planned: local packet activity analytics (traffic over time, packet type/routing breakdown, signal statistics, observation periods and export).
+- PR #28: floating right-edge map menus; no viewport resize, collapse on outside tap/Back, preserve filters and existing map actions. Merged.
+- PR #29: local packet activity analytics in FEED; per-link reception sequences, bounded 10,000-record memory history, 5/15/60-minute and session windows, packet type/routing breakdown, RSSI/SNR statistics and user-selected CSV export. Device acceptance pending.
 
 ## Deferred
 - Persistent chat history debugging remains on the backburner; the 0.3.1 persistence implementation is not considered fully working.

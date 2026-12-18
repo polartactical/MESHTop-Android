@@ -32,7 +32,8 @@ struct NativeSession {
     std::mutex eventMutex;
     std::deque<std::string> events;
     uint64_t radioSession = 0;
-    struct HeardPacketRecord { st::HeardPkt packet; int64_t receivedAt = 0; uint64_t radioSession = 0; };
+    uint64_t receptionSequence = 0; // per link; distinct from the payload-derived packet ID
+    struct HeardPacketRecord { st::HeardPkt packet; int64_t receivedAt = 0; uint64_t radioSession = 0; uint64_t receptionSequence = 0; };
     std::mutex heardMutex;
     std::deque<HeardPacketRecord> heardPackets;
     std::deque<std::pair<std::string, int64_t>> contactRemovals;
@@ -85,7 +86,7 @@ struct NativeSession {
                 std::chrono::system_clock::now().time_since_epoch()).count();
             st::HeardPkt safePacket = packet;
             safePacket.text.clear();
-            heardPackets.push_back({std::move(safePacket), receivedAt, radioSession});
+            heardPackets.push_back({std::move(safePacket), receivedAt, radioSession, ++receptionSequence});
             while (heardPackets.size() > 80) heardPackets.pop_front();
         };
     }
@@ -232,6 +233,7 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeConnected(JNIEnv *env, jo
     {
         std::lock_guard<std::mutex> lock(s->heardMutex);
         ++s->radioSession;
+        s->receptionSequence = 0;
     }
     {
         std::lock_guard<std::mutex> lock(s->queueMutex);
@@ -457,6 +459,7 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
             firstPacket = false;
             o << "{\"receivedAt\":" << record.receivedAt
               << ",\"radioSession\":" << record.radioSession
+              << ",\"receptionSequence\":" << record.receptionSequence
               << ",\"type\":" << static_cast<unsigned>(packet.type)
               << ",\"flood\":" << (packet.flood ? "true" : "false")
               << ",\"hops\":[";

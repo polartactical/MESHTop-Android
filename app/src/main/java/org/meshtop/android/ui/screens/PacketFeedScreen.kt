@@ -1,6 +1,12 @@
 package org.meshtop.android.ui.screens
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +43,21 @@ private val FeedMuted = Color(0xFFB0C0C4)
 
 @Composable
 fun PacketFeedScreen(vm: RadioViewModel) {
+    var analytics by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = analytics) { analytics = false }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !analytics, onClick = { analytics = false }, label = { Text("Packet feed") })
+            FilterChip(selected = analytics, onClick = { analytics = true }, label = { Text("Analytics") })
+        }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            if (analytics) TrafficAnalyticsScreen(vm) else PacketFeedContent(vm)
+        }
+    }
+}
+
+@Composable
+private fun PacketFeedContent(vm: RadioViewModel) {
     val context = LocalContext.current
     val snapshot by vm.snapshot.collectAsState()
     val transport by vm.transportState.collectAsState()
@@ -100,7 +121,7 @@ fun PacketFeedScreen(vm: RadioViewModel) {
             }
         } else {
             LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                items(packets, key = { "${it.id}-${it.receivedAt}" }) { packet ->
+                items(packets, key = { "${it.radioSession}-${it.receptionSequence}" }) { packet ->
                     val kind = when (packet.type) {
                         0x04 -> "ADVERT"
                         0x05 -> "CHANNEL MESSAGE"
