@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-24 (offline raster map packs).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-26 (My Nodes watch list and quiet-node indicators).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -36,6 +36,12 @@ MAP → Basemap → Import PMTiles accepts local **raster PMTiles v3** archives 
 5. Switch to online or radio-only before deleting a pack. Deletion removes the private copy, not the original document or node/message history.
 
 Online mapping remains available. If the online style fails or does not load within 12 seconds, radio-only mode preserves the overlay. Use Basemap to retry or select a local pack. Online style success does not guarantee every tile is cached.
+
+## My Nodes (0.4.0-26)
+
+MY NODES lists known contacts, heard adverts and saved locations (including nodes without GPS), with Watched, Favorites and Known filters. Tap Watch on a known node to persist its watch locally by complete public key; Unwatch only removes the local watch. Radio favorites and map favorite overrides appear in Favorites. Last heard is a locally recorded advert reception; the contact-table advert time is separate. RSSI/SNR describe the last RF hop, not necessarily a direct link to the originating node.
+
+Choose a quiet threshold (1 minute for testing, up to one day). The in-app quiet badge counts watches without a new full-key advert during the continuous foreground listening window. Old contact data and retained packets never restart the timer. Disconnect, radio session changes, leaving the foreground and reopening the app pause/reset monitoring. Quiet does not mean proven offline. There are no background notifications, transmissions, added radio queries or internet services in this feature. Watch membership and last known activity persist locally; confirmed node removal/forget after adding a watch also removes that watch. Bulk clearing the map database does not clear explicit watches.
 
 ## Protocol regression test
 On a host with a C++20 compiler:
