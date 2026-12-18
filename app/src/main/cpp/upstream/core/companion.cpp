@@ -181,6 +181,9 @@ void Companion::done() {
 }
 
 void Companion::connected() {
+  advertState = ADVERT_IDLE;
+  advertFlood = false;
+  advertErrorCode = -1;
   outbox_.clear();
   inFlight_ = false;
   contacts.clear();
@@ -203,6 +206,7 @@ void Companion::connected() {
   queue({{CMD_GET_CONTACTS}, K_CONTACTS});
 }
 void Companion::disconnected() {
+  if (advertState == ADVERT_PENDING) advertState = ADVERT_DISCONNECTED;
   outbox_.clear();
   inFlight_ = false;
   heardBuf_.clear();
@@ -233,6 +237,11 @@ void Companion::tick() {
   }
   if (inFlight_ && !outbox_.empty() && t - outbox_.front().sentAt > 8000) {
     Cmd &c = outbox_.front();
+    if (c.kind == K_ADVERT) {
+      advertState = ADVERT_TIMEOUT;
+      toast(false, "Advert request timed out; transmission not confirmed");
+      if (onChange) onChange();
+    }
     if (c.kind == K_SEND_CH || c.kind == K_SEND_DM)
       if (Conv *cv = conv(c.convId))
         if (c.msgIndex < cv->msgs.size()) cv->msgs[c.msgIndex].status = MS_FAILED;
@@ -432,9 +441,20 @@ bool Companion::sendText(const std::string &convId, const std::string &text0) {
   if (onChange) onChange();
   return true;
 }
-void Companion::sendAdvert(bool flood) {
-  simple({CMD_SEND_SELF_ADVERT, (uint8_t)(flood ? 1 : 0)},
-         flood ? "Hello sent across the mesh (through repeaters)" : "Hello sent to radios in direct range", "Couldn't send the hello");
+bool Companion::sendAdvert(bool flood) {
+  // Don't enqueue an advert while syncing, disconnected, or waiting for a
+  // previous manual advert. This uses the same serialized command queue as
+  // all other companion commands, never a parallel/raw BLE write.
+  if (state != R_READY || !write || advertState == ADVERT_PENDING) return false;
+  advertState = ADVERT_PENDING;
+  advertFlood = flood;
+  advertErrorCode = -1;
+  Cmd cmd;
+  cmd.bytes = {CMD_SEND_SELF_ADVERT, (uint8_t)(flood ? 1 : 0)};
+  cmd.kind = K_ADVERT;
+  queue(std::move(cmd));
+  if (onChange) onChange();
+  return true;
 }
 
 // ---------------------------------------------------------------- channels
@@ -1490,6 +1510,26 @@ void Companion::frame(const uint8_t *d, size_t n) {
       if (code >= 0x80) return;  // other pushes (logs, telemetry...) are ignored
   }
   if (!expecting) return;
+
+  // Advert replies have no delivery receipt. Only the radio's command OK
+  // is accepted; asynchronous pushes are not an advert result.
+  if (k == K_ADVERT) {
+    if (code >= 0x80) return;
+    if (code == RESP_OK) {
+      advertState = ADVERT_ACCEPTED;
+      toast(true, advertFlood ? "Radio accepted flood advert" : "Radio accepted direct advert");
+    } else if (code == RESP_ERR) {
+      advertState = ADVERT_REJECTED;
+      advertErrorCode = n >= 2 ? d[1] : -1;
+      toast(false, "Radio rejected advert");
+    } else {
+      advertState = ADVERT_UNEXPECTED;
+      toast(false, "Unexpected response to advert; transmission not confirmed");
+    }
+    done();
+    if (onChange) onChange();
+    return;
+  }
 
   switch (code) {
     case RESP_DEVICE_INFO:

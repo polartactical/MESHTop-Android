@@ -50,6 +50,11 @@ data class RadioConversation(
     val channel: String, val sender: String, val sourceHash: Int,
     val radioSession: Long = 0L
 )
+/** Radio command result only. It is not an over-the-air delivery receipt. */
+enum class AdvertSendState {
+    IDLE, PENDING, ACCEPTED, REJECTED, TIMEOUT, DISCONNECTED, UNEXPECTED
+}
+
 data class RadioSnapshot(
     val stateName: String = "Off",
     val status: String = "Radio off",
@@ -67,6 +72,9 @@ data class RadioSnapshot(
     val selfLatitude: Double = 0.0,
     val selfLongitude: Double = 0.0,
     val radioSession: Long = 0L,
+    val advertState: AdvertSendState = AdvertSendState.IDLE,
+    val advertFlood: Boolean = false,
+    val advertErrorCode: Int = -1,
 )
 
 private sealed interface HistoryCommand {
@@ -368,6 +376,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         return NativeMeshCore.nativeOpenDm(nativeHandle, contact.key) == conversationId
     }
 
+    /** Queues a single manual self advert using the radio's current settings. */
+    fun sendAdvert(flood: Boolean): Boolean = synchronized(nativeLock) {
+        if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected" ||
+            _snapshot.value.advertState == AdvertSendState.PENDING) return@synchronized false
+        val queued = NativeMeshCore.nativeSendAdvert(nativeHandle, flood)
+        publishSnapshotLocked(readLiveSnapshotLocked())
+        queued
+    }
+
     fun sendText(conversationId: String, text: String): Boolean = synchronized(nativeLock) {
         if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected" ||
             text.isBlank()) return@synchronized false
@@ -608,7 +625,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             hasSelfLocation = root.optBoolean("hasSelfLocation"),
             selfLatitude = root.optDouble("selfLatitude", 0.0),
             selfLongitude = root.optDouble("selfLongitude", 0.0),
-            radioSession = root.optLong("radioSession")
+            radioSession = root.optLong("radioSession"),
+            advertState = AdvertSendState.entries.getOrNull(root.optInt("advertState")) ?: AdvertSendState.IDLE,
+            advertFlood = root.optBoolean("advertFlood"),
+            advertErrorCode = root.optInt("advertErrorCode", -1)
         )
     }.onSuccess {
         _snapshotParseError.value = "None"

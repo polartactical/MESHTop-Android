@@ -43,6 +43,8 @@ import org.meshtop.android.ui.screens.RadioViewModel
 import org.meshtop.android.ui.screens.RadioConversation
 import org.meshtop.android.ui.screens.RadioMessage
 import org.meshtop.android.ui.screens.RadioContact
+import org.meshtop.android.ui.screens.RadioSnapshot
+import org.meshtop.android.ui.screens.AdvertSendState
 import org.meshtop.android.ui.screens.LiveMapScreen
 import org.meshtop.android.ui.screens.PacketFeedScreen
 import org.meshtop.android.ui.screens.MyNodesScreen
@@ -233,6 +235,7 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
             appendLine("Handshake: $handshakeStatus")
             appendLine("Identity: ${radio.selfName}; firmware: ${radio.firmware}; battery: ${radio.batteryMv}")
             appendLine("Contacts: ${radio.contacts.size}; channels: ${radio.channels.size}; conversations: ${radio.conversations.size}")
+            appendLine("Advert command: ${radio.advertState} · mode=${if (radio.advertFlood) "flood" else "direct"} · radioError=${radio.advertErrorCode}")
             appendLine("RX frames/bytes: ${ble.receivedFrames}/${ble.receivedBytes}; TX queued/completed/bytes: ${ble.transmittedFramesQueued}/${ble.transmittedFramesCompleted}/${ble.transmittedBytes}")
             appendLine("Write queue/errors: ${ble.writeQueueDepth}/${ble.writeErrors}")
             appendLine("Last RX: ${ble.lastRxAt} ${ble.lastRxHex}")
@@ -428,6 +431,8 @@ private fun RadioScreen(vm: RadioViewModel) {
                         OutlinedButton(onClick = vm::disconnect) { Text("Disconnect") }
                         OutlinedButton(onClick = vm::reconnect, enabled = ble.deviceAddress != "—" && ble.deviceAddress.isNotBlank()) { Text("Reconnect") }
                     }
+                    HorizontalDivider(color = Muted.copy(alpha = 0.25f), modifier = Modifier.padding(vertical = 4.dp))
+                    AdvertControls(snapshot, vm)
                 }
             }
         }
@@ -508,6 +513,71 @@ private fun RadioScreen(vm: RadioViewModel) {
         item(key = "mesh-pairing-help") {
             Text("Pairing is handled by Android's system Bluetooth UI. If prompted, enter the radio's BLE PIN (MeshCore default: 123456 unless changed).", color = Muted, fontSize = 10.sp)
         }
+    }
+}
+
+/** One manual advert, with the mode selected explicitly on each request. */
+@Composable
+private fun AdvertControls(snapshot: RadioSnapshot, vm: RadioViewModel) {
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    var requestError by remember { mutableStateOf("") }
+    val enabled = snapshot.stateName == "Connected" && snapshot.advertState != AdvertSendState.PENDING
+    val mode = if (snapshot.advertFlood) "Flood" else "Direct"
+    val status = when (snapshot.advertState) {
+        AdvertSendState.IDLE -> null
+        AdvertSendState.PENDING -> "$mode advert queued · waiting for radio"
+        AdvertSendState.ACCEPTED -> "$mode advert accepted by radio (no delivery receipt)"
+        AdvertSendState.REJECTED -> "$mode advert rejected by radio" +
+            (if (snapshot.advertErrorCode >= 0) " (error ${snapshot.advertErrorCode})" else "")
+        AdvertSendState.TIMEOUT -> "$mode advert timed out · transmission unknown"
+        AdvertSendState.DISCONNECTED -> "$mode advert interrupted by disconnect · transmission unknown"
+        AdvertSendState.UNEXPECTED -> "$mode advert received an unexpected response · transmission unknown"
+    }
+    Button(
+        enabled = enabled,
+        onClick = { requestError = ""; choosing = true },
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Icon(Icons.Default.Router, contentDescription = null)
+        Spacer(Modifier.width(6.dp))
+        Text("Send advert")
+    }
+    status?.let {
+        Text(it, fontSize = 11.sp, color = when (snapshot.advertState) {
+            AdvertSendState.ACCEPTED -> Teal
+            AdvertSendState.PENDING -> Muted
+            else -> Amber
+        })
+    }
+    if (!enabled && snapshot.stateName != "Connected") {
+        Text("Connect a radio to send an advert.", color = Muted, fontSize = 10.sp)
+    }
+    if (choosing) {
+        fun send(flood: Boolean) {
+            if (vm.sendAdvert(flood)) choosing = false
+            else requestError = "Radio is not ready or another advert is pending."
+        }
+        AlertDialog(
+            onDismissRequest = { choosing = false },
+            title = { Text("Send advert") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Announce the connected radio using its configured identity and location-sharing settings.")
+                    Text("Other radios can receive the advert. Check the radio's location-sharing settings before broadcasting.", color = Muted, fontSize = 12.sp)
+                    if (snapshot.selfName.isNotBlank()) {
+                        Text("Radio: ${snapshot.selfName}", color = Teal, fontSize = 12.sp)
+                    }
+                    OutlinedButton(onClick = { send(false) }, enabled = enabled,
+                        modifier = Modifier.fillMaxWidth()) { Text("Direct advert") }
+                    Text("For radios in direct RF range.", color = Muted, fontSize = 11.sp)
+                    Button(onClick = { send(true) }, enabled = enabled,
+                        modifier = Modifier.fillMaxWidth()) { Text("Flood advert") }
+                    Text("May be forwarded through repeaters and reach radios farther away.", color = Muted, fontSize = 11.sp)
+                    if (requestError.isNotBlank()) Text(requestError, color = Amber, fontSize = 11.sp)
+                }
+            },
+            confirmButton = { TextButton(onClick = { choosing = false }) { Text("Cancel") } }
+        )
     }
 }
 
