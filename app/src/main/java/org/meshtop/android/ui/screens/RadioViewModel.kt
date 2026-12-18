@@ -113,12 +113,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     val bleDiagnostics: StateFlow<BleDiagnostics> = _bleDiagnostics.asStateFlow()
     val snapshot: StateFlow<RadioSnapshot> = _snapshot.asStateFlow()
     // This in-memory accumulator runs on the serialized snapshot path, even off the FEED tab.
-    private val trafficRecorder = TrafficRecorder()
+    private val trafficArchive = TrafficArchive(app.applicationContext, viewModelScope)
+    internal val savedTraffic = trafficArchive.state
+    private val trafficRecorder = TrafficRecorder(onReceptions = trafficArchive::record)
     private val _trafficHistory = MutableStateFlow(TrafficHistory())
     val trafficHistory: StateFlow<TrafficHistory> = _trafficHistory.asStateFlow()
     private val _trafficExportStatus = MutableStateFlow("")
     val trafficExportStatus: StateFlow<String> = _trafficExportStatus.asStateFlow()
     private var pendingTrafficCsv: String? = null
+    private var pendingSavedTraffic: SavedTrafficWindow? = null
     private val nodeStore = NodeArchiveStore(app.applicationContext)
     private val nodeStoreMutex = Mutex()
     private val _nodeArchive = MutableStateFlow(NodeArchiveState())
@@ -338,17 +341,30 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      * Keeping the CSV in the ViewModel survives a configuration change without a large saved-state Bundle. */
     fun stageTrafficExport(csv: String) {
         pendingTrafficCsv = csv
+        pendingSavedTraffic = null
         _trafficExportStatus.value = ""
     }
 
+    internal fun stageSavedTrafficExport(window: SavedTrafficWindow) {
+        pendingSavedTraffic = window
+        pendingTrafficCsv = null
+        _trafficExportStatus.value = ""
+    }
+
+    internal fun querySavedTraffic(period: SavedTrafficPeriod) = trafficArchive.query(period)
+    internal fun setTrafficRetention(days: Int) = trafficArchive.setRetention(days)
+    internal fun clearSavedTraffic() = trafficArchive.clear()
+
     fun finishTrafficExport(uri: Uri?) {
         val csv = pendingTrafficCsv
+        val saved = pendingSavedTraffic
         pendingTrafficCsv = null
+        pendingSavedTraffic = null
         if (uri == null) {
             _trafficExportStatus.value = "Export canceled"
             return
         }
-        if (csv == null) {
+        if (csv == null && saved == null) {
             _trafficExportStatus.value = "Export expired. Select Export CSV again."
             return
         }
@@ -358,7 +374,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) {
                     val output = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
                         ?: error("Could not open document")
-                    output.bufferedWriter(Charsets.UTF_8).use { it.write(csv) }
+                    output.bufferedWriter(Charsets.UTF_8).use { writer ->
+                        if (saved != null) writeSavedTrafficCsv(writer, saved)
+                        else writer.write(requireNotNull(csv))
+                    }
                 }
                 _trafficExportStatus.value = "CSV saved"
             } catch (ex: CancellationException) {
@@ -698,6 +717,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         historyCommands.close()
+        trafficArchive.close()
         synchronized(historyStore) { historyStore.closeStore() }
         super.onCleared()
     }

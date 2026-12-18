@@ -108,4 +108,57 @@ class TrafficAnalyticsTest {
         assertNull(window.snr)
         assertNull(window.rssi)
     }
+
+    @Test fun archiveCallbackReceivesOnlyFreshReceptionsIncludingAfterClear() {
+        val written = mutableListOf<Pair<Long, Long>>()
+        val recorder = TrafficRecorder(limit = 2, onReceptions = { session, observations ->
+            observations.forEach { written.add(session to it.sequence) }
+        })
+        recorder.observe(1, true, 1000, emptyList())
+        val p1 = packet(1, 1100)
+        val p2 = packet(2, 1200)
+        val p3 = packet(3, 1300)
+        recorder.observe(1, true, 1300, listOf(p1, p2, p3))
+        assertEquals(listOf(1L to 1L, 1L to 2L, 1L to 3L), written)
+        written.clear() // simulates deleting the persistent archive
+        recorder.observe(1, true, 1400, listOf(p2, p3))
+        assertTrue(written.isEmpty())
+        recorder.observe(1, false, 1500, listOf(p2, p3))
+        assertTrue(written.isEmpty())
+        recorder.observe(2, true, 1600, listOf(p2, p3, packet(1, 1600, session = 2)))
+        assertEquals(listOf(2L to 1L), written)
+    }
+
+    @Test fun savedTrafficWindowsKeepSeparateLinksAndUseInclusiveBoundaries() {
+        val now = 10 * 86_400_000L
+        val dayStart = now - 86_400_000L
+        val weekStart = now - 7 * 86_400_000L
+        fun row(run: String, sequence: Long, timestamp: Long, flood: Boolean = false) =
+            SavedReception(archiveLinkId(run, 1), TrafficObservation(
+                sequence, timestamp, 4, flood, if (flood) 2 else 0, -80, 9.5))
+        val records = listOf(
+            row("old-run", 1, weekStart - 1),
+            row("old-run", 2, weekStart),
+            row("old-run", 3, dayStart - 1),
+            row("old-run", 4, dayStart),
+            row("new-run", 1, now, true),
+            row("new-run", 2, now + 1)
+        )
+        val day = savedTrafficWindow(records, SavedTrafficPeriod.ONE_DAY, now)
+        val week = savedTrafficWindow(records, SavedTrafficPeriod.SEVEN_DAYS, now)
+        assertEquals(2, day.summary.total)
+        assertEquals(2, day.links)
+        assertEquals(4, week.summary.total)
+        assertEquals(4, week.summary.buckets.sum())
+        assertEquals(1, day.summary.floodWithHops)
+        assertEquals(1, day.summary.direct)
+        assertFalse(archiveLinkId("old-run", 1) == archiveLinkId("new-run", 1))
+        assertFalse(archiveLinkId("new-run", 1) == archiveLinkId("new-run", 2))
+        val out = java.io.StringWriter()
+        writeSavedTrafficCsv(out, day)
+        val csv = out.toString()
+        assertEquals(3, csv.trimEnd().lines().size)
+        assertTrue(csv.contains("old-run:1,4,$dayStart,4,direct,,-80,9.5"))
+        assertTrue(csv.contains("new-run:1,1,$now,4,flood,2,-80,9.5"))
+    }
 }

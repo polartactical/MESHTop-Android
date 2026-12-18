@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-29 (local radio traffic analytics).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-30 (persistent radio traffic history).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -64,6 +64,16 @@ FEED → Analytics shows the retained receive log for the current or most recent
 Each valid native heard-packet callback has a per-link reception sequence independent of the payload hash. Repeated snapshots are not new receptions; repeated over-the-air copies are separate receptions. The native FEED and map still use the 80-record log. Analytics keeps the latest 10,000 records in process memory, on every tab. It freezes at disconnect and resets on a new link or app process restart. Sequence gaps and retention evictions are disclosed; counts are observations, not complete RF/network-wide traffic, unique messages, airtime, or deliveries. Window timestamps use the Android device wall clock. Direct routing does not prove a direct RF hop.
 
 Export selected period (CSV) writes a user-selected Android document with the exact retained samples for the shown window. Columns: radio session, reception sequence, received epoch milliseconds, numeric packet type, route, reported flood hop count (blank for direct), RSSI dBm, and SNR dB. No names, message contents, keys, channels, coordinates or hop hashes are exported. Analytics does not transmit, poll extra radio commands, use the internet or add a database. The existing FEED debug export is unchanged.
+
+## Persistent radio traffic history (0.4.0-30)
+
+FEED → Analytics now has two views. **Live session** preserves the PR #29 dashboard and its 10,000-reception in-memory limit. **Saved history** reads an app-private SQLite database, including earlier Bluetooth links and app runs. Select 5 minutes, 15 minutes, 1 hour, 24 hours, 7 days or 30 days. It refreshes every 10 seconds while open (or tap Refresh now); the existing packet-type, routing and signal statistics use the same selected records as the activity graph.
+
+Each newly seen native reception is submitted once to a bounded background IO queue, before any live-buffer eviction. A random run identifier combined with the native link number and reception sequence prevents duplicate archive rows across reconnects and process restarts. Only numeric receive metadata and this anonymous link ID are stored; no radio identity, keys, locations, names, channel names, hop hashes or message contents. History may combine different radios/frequencies; empty bins can mean disconnected, unobserved or pruned traffic rather than radio silence. No extra radio polling or internet traffic is introduced. Queue or write failures are disclosed for the current run; a sudden process kill may lose outstanding uncommitted records.
+
+Retention defaults to 7 days; choose 1, 7 or 30 days. Reducing retention requires confirmation and removes older records immediately. The archive additionally keeps at most 50,000 receptions (oldest first eviction). Cleanup runs at startup, on writes and periodically while the app is alive; SQLite may reuse deleted pages. **Clear saved traffic history** requires confirmation and deletes preceding saved receptions without replaying buffered packets. Subsequent receptions are saved normally; current live-session stats, map nodes, watches, chat history and previously exported files are untouched. Previously collected PR #29 in-memory history cannot be restored after upgrading.
+
+**Export saved period (CSV)** writes the exact displayed saved rows, with an anonymous archive-link column and reception sequence. Export streams to a user-selected Android document on an IO dispatcher. The live-session and debug exports remain available and unchanged in format.
 
 ## Protocol regression test
 On a host with a C++20 compiler:
