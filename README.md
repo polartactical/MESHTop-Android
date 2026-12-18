@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-27 (manual direct and flood adverts).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-28 (collapsible map overlays).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -46,6 +46,16 @@ Choose a quiet threshold (1 minute for testing, up to one day). The in-app quiet
 ## Send advert (0.4.0-27)
 
 MESH → Send advert opens a choice between **Direct advert** (direct radio range) and **Flood advert** (may be relayed by repeaters). The connected radio uses its configured identity and location-sharing settings; the app does not change those settings. Only one request can be pending, with no automatic retransmission after timeout or reconnect. The radio command response, rejection, timeout or disconnect is shown on the MESH screen; acceptance is not a delivery receipt or proof that another device heard it.
+
+## Collapsible map controls (0.4.0-28)
+
+The MAP screen starts with all menu panels collapsed. Three compact buttons on the right open floating **Filters**, **Map**, and **Tools** panels over the existing full-size MapLibre viewport. The same button, Close, an outside tap or Android Back collapses the panel; selecting another button switches panels. The outside tap is consumed so it does not select a marker behind the menu. Pan/zoom is available normally when closed. Panels and the edge buttons scroll in short landscape windows.
+
+- **Filters:** nodes/other roles, repeaters, room servers, favorites only.
+- **Map:** basemap/PMTiles management, labels, route visibility/categories (including debug-only demo), fit visible.
+- **Tools:** search, stored-node management, expandable marker legend and map diagnostics.
+
+Opening or closing controls does not fit the map, change zoom, reload the basemap, recreate native markers, or clear selections. Existing camera and filter behavior remains unchanged; explicit Fit, Search, style changes and new node geometry can still change the camera as before. Offline pack attribution and the simulation warning remain visible with panels closed.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

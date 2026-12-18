@@ -47,7 +47,8 @@
 - PR #24: offline raster PMTiles importer, online/radio-only fallback and basemap selector merged. User confirmed real offline rendering.
 - PR #25: independent Map Pack Creator 0.1.0 confirmed working and held stable.
 - PR #26: local My Nodes watchlist and advert-quiet indicators merged; user confirmed functional acceptance. CoreScope and background notifications remain deferred.
-- PR #27: manual direct/flood self adverts via the existing companion command queue; local validation pending.
+- PR #27: manual direct/flood self adverts via the existing companion command queue; user confirmed working and merged.
+- PR #28: floating right-edge map menus; no viewport resize, collapse on outside tap/Back, preserve filters and existing map actions. Local acceptance pending.
 - Next planned: local packet activity analytics (traffic over time, packet type/routing breakdown, signal statistics, observation periods and export).
 
 ## Deferred

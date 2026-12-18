@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -33,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.TextButton
@@ -176,6 +178,9 @@ fun LiveMapScreen(vm: RadioViewModel) {
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var storageOpen by rememberSaveable { mutableStateOf(false) }
     var routeOptionsOpen by rememberSaveable { mutableStateOf(false) }
+    var menuSection by rememberSaveable { mutableStateOf(MapMenuSection.FILTERS) }
+    var menuExpanded by rememberSaveable { mutableStateOf(false) }
+    var showLegend by rememberSaveable { mutableStateOf(false) }
     var routesEnabled by rememberSaveable { mutableStateOf(true) }
     var routeKindMask by rememberSaveable { mutableIntStateOf((1 shl RouteKind.values().size) - 1) }
     // The demo is deliberately not saved in preferences or the ViewModel.
@@ -290,6 +295,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
     var framedSignature by remember { mutableStateOf("") }
     var renderDiagnostics by remember { mutableStateOf("Waiting for camera idle…") }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    val diagnosticsVisible = menuExpanded && menuSection == MapMenuSection.TOOLS && showDiagnostics
     var markerKeys by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
     // Reuse each icon variant across all markers to avoid allocating a bitmap per node.
     val markerIcons = remember(mapView) {
@@ -318,8 +324,11 @@ fun LiveMapScreen(vm: RadioViewModel) {
         searchFocused = false
         framedSignature = ""
         routeOptionsOpen = false
+        menuExpanded = false
     }
     BackHandler(enabled = simulation) { toggleSimulation() }
+    // Declared after the simulation handler so Back closes the drawer first.
+    BackHandler(enabled = menuExpanded) { menuExpanded = false }
 
     DisposableEffect(lifecycleOwner, mapView) {
         val observer = LifecycleEventObserver { _, event ->
@@ -445,7 +454,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
         nodeUpdates++
     }
 
-    DisposableEffect(map, styleReady, styleRevision, mapView, nodeUpdates, showDiagnostics) {
+    DisposableEffect(map, styleReady, styleRevision, mapView, nodeUpdates, diagnosticsVisible) {
         val activeMap = map
         if (activeMap == null || !styleReady) {
             onDispose { }
@@ -461,7 +470,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 renderDiagnostics = buildString {
                     append("Registered annotations: ${markers.size} · in viewport: $inViewport · zoom ${"%.1f".format(camera.zoom)}")
                     camera.target?.let { append("\nCamera: ${"%.4f".format(it.latitude)}, ${"%.4f".format(it.longitude)}") }
-                    if (showDiagnostics) {
+                    if (diagnosticsVisible) {
                         markers.forEach { marker ->
                             val position = marker.position
                             val point = activeMap.projection.toScreenLocation(position)
@@ -519,6 +528,13 @@ fun LiveMapScreen(vm: RadioViewModel) {
         }
     }
 
+    val basemapLabel = when {
+        basemapFallback != null -> "Radio-only (fallback)"
+        desiredBasemapId == BASEMAP_ONLINE -> "Online"
+        desiredPack != null -> "Offline: ${desiredPack.name}"
+        else -> "Radio-only"
+    }
+
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
 
@@ -536,121 +552,49 @@ fun LiveMapScreen(vm: RadioViewModel) {
             }
         }
 
+
+        // Compact status only. Controls and the marker legend live in the
+        // edge menus; no part of the navigation changes the MapView bounds.
         Surface(
             color = MapPanel,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.align(Alignment.TopStart).padding(10.dp)
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.align(Alignment.TopStart)
+                .padding(start = 8.dp, top = 8.dp, end = MapMenuReservedWidth)
+                .widthIn(max = 280.dp)
         ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
-                Text("LIVE RADIO MAP · ${BuildConfig.VERSION_NAME}", color = MapTeal, fontSize = 11.sp)
+            Column(Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    "${visibleNodes.size} of ${mapNodes.size} markers · ${paths.size} routes shown · ${if (simulation) RouteDemo.packets.size else sessionPackets.size} packets",
-                    color = Color.White,
-                    fontSize = 12.sp
+                    "${visibleNodes.size}/${mapNodes.size} markers · ${paths.size} routes · ${if (simulation) RouteDemo.packets.size else sessionPackets.size} packets",
+                    color = Color.White, fontSize = 11.sp
                 )
                 Text(
-                    if (simulation) "SIMULATION · fictional map-only fixtures" else "${nodes.count { !it.cached }} current radio · ${nodes.count { it.cached }} cached · ${archive.nodes.size} saved",
-                    color = MapMuted,
-                    fontSize = 11.sp
+                    if (simulation) "SIMULATION · fictional fixtures (no radio/storage actions)"
+                    else if (snapshot.stateName == "Connected") "RADIO CONNECTED" else "RADIO DISCONNECTED",
+                    color = if (simulation) Color(0xFFFFB45C) else MapTeal, fontSize = 9.sp
                 )
-                Text(
-                    if (simulation) "NO RADIO OR STORAGE ACTIONS FROM DEMO" else if (snapshot.stateName == "Connected") "RADIO CONNECTED" else "RADIO DISCONNECTED",
-                    color = MapMuted,
-                    fontSize = 9.sp
-                )
-                val basemapLabel = when {
-                    basemapFallback != null -> "Radio-only (fallback)"
-                    desiredBasemapId == BASEMAP_ONLINE -> "Online"
-                    desiredPack != null -> "Offline: ${desiredPack.name}"
-                    else -> "Radio-only"
+                if (basemapFallback != null) {
+                    Text("Radio-only fallback · Map options", color = Color(0xFFFFB4AB), fontSize = 10.sp)
                 }
-                Text("Basemap: $basemapLabel  ▸", color = MapTeal, fontSize = 11.sp,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.clickable { basemapOpen = true }.padding(vertical = 4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    TextButton(
-                        enabled = styleReady && mapNodes.isNotEmpty(),
-                        onClick = { searchOpen = true }
-                    ) { Text("Search", color = if (styleReady && mapNodes.isNotEmpty()) MapTeal else MapMuted, fontSize = 12.sp) }
-                    TextButton(enabled = !simulation, onClick = {
-                        showNames = !showNames
-                        mapPrefs.edit().putBoolean("show_node_names", showNames).apply()
-                    }) {
-                        Text(if (simulation || showNames) "Labels: on" else "Labels: off", color = MapTeal, fontSize = 12.sp)
-                    }
-                    TextButton(
-                        enabled = styleReady && visibleNodes.isNotEmpty(),
-                        onClick = {
-                            map?.let { activeMap ->
-                                fitMapNodes(activeMap, mapView, visibleNodes)
-                                searchFocused = false
-                                framedSignature = nodeSignature
-                            }
-                        }
-                    ) { Text("Fit visible", color = if (styleReady && visibleNodes.isNotEmpty()) MapTeal else MapMuted, fontSize = 12.sp) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text(
-                        if (showDiagnostics) "Hide diagnostics ▲" else "Show diagnostics ▼",
-                        color = MapTeal, fontSize = 11.sp,
-                        modifier = Modifier.clickable { showDiagnostics = !showDiagnostics }.padding(vertical = 6.dp)
-                    )
-                    Text(
-                        "Routes",
-                        color = MapTeal, fontSize = 11.sp,
-                        modifier = Modifier.clickable { routeOptionsOpen = true }.padding(vertical = 6.dp)
-                    )
-                    if (!simulation) Text(
-                        "Storage",
-                        color = MapTeal, fontSize = 11.sp,
-                        modifier = Modifier.clickable { storageOpen = true }.padding(vertical = 6.dp)
-                    )
-                }
-                if (!simulation && archive.loading) {
-                    Text("Loading saved nodes…", color = MapMuted, fontSize = 10.sp)
-                }
-                if (!simulation) archive.error?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 10.sp) }
-                if (showDiagnostics) {
-                    Column(Modifier.heightIn(max = 150.dp).verticalScroll(rememberScrollState())) {
-                        Text(
-                            if (styleReady) "Map style loaded" else "Waiting for map style…",
-                            color = MapMuted, fontSize = 10.sp
-                        )
-                        Text("Basemap: $basemapLabel · style revision $styleRevision", color = MapMuted, fontSize = 10.sp)
-                        desiredPack?.let { Text("Pack zoom: ${it.header.minZoom}–${it.header.maxZoom} · ${it.attribution}", color = MapMuted, fontSize = 10.sp) }
-                        basemapFallback?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 10.sp) }
-                        Text("Native markers expected: ${visibleNodes.size} · refreshes: $nodeUpdates", color = MapMuted, fontSize = 10.sp)
-                        Text(renderDiagnostics, color = MapMuted, fontSize = 10.sp)
-                        Text("Receiver: ${if (receiver != null) "reported location" else "location unavailable"}", color = MapMuted, fontSize = 10.sp)
-                        Text("${result.routes.count { it.complete }} complete · ${result.routes.count { !it.complete }} partial · ${result.unresolved} unresolved",
-                            color = MapMuted, fontSize = 10.sp)
-                        Text("${result.ambiguousHops} ambiguous hops · ${result.missingHops} missing hops · ${result.unsupported} direct-routed (history unavailable) · ${result.expired} expired",
-                            color = MapMuted, fontSize = 10.sp)
-                    }
+                if (!simulation && archive.error != null) {
+                    Text("Stored nodes error · Tools", color = Color(0xFFFFB4AB), fontSize = 10.sp)
                 }
             }
         }
 
-        // The filter controls double as a compact marker legend.
-        Surface(
-            color = MapPanel,
-            shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.align(Alignment.BottomStart).padding(start = 10.dp, end = 10.dp, bottom = 30.dp)
-        ) {
-            Column(Modifier.padding(horizontal = 9.dp, vertical = 3.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MapFilter("Nodes / other", NodeRole.NODE.glyph, NodeRole.NODE.color, showNodes) { showNodes = !showNodes }
-                    MapFilter("Repeaters", NodeRole.REPEATER.glyph, NodeRole.REPEATER.color, showRepeaters) { showRepeaters = !showRepeaters }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MapFilter("Room servers", NodeRole.ROOM.glyph, NodeRole.ROOM.color, showRooms) { showRooms = !showRooms }
-                    MapFilter("Favorites only", "★", FAVORITE_COLOR, favoritesOnly) { favoritesOnly = !favoritesOnly }
-                }
-                Text("RX receiver · C cached · ★ favorite · ? unknown", color = MapMuted, fontSize = 9.sp,
-                    modifier = Modifier.padding(bottom = 4.dp))
-                if (desiredPack != null && renderedBasemapId == desiredPack.id) {
-                    Text(desiredPack.attribution, color = MapMuted, fontSize = 9.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+        // Keep offline data attribution visible even while every menu is closed.
+        // The native attribution control remains enabled for the online style.
+        if (desiredPack != null && renderedBasemapId == desiredPack.id) {
+            Surface(
+                color = MapPanel,
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier.align(Alignment.BottomStart)
+                    .padding(start = 8.dp, end = 8.dp, bottom = 30.dp)
+                    .widthIn(max = 480.dp)
+            ) {
+                Text(desiredPack.attribution, color = MapMuted, fontSize = 9.sp,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
             }
         }
 
@@ -682,6 +626,118 @@ fun LiveMapScreen(vm: RadioViewModel) {
                 )
             }
         }
+        // Last sibling above the native view and its route/label overlays.
+        // A transparent outside-tap target is installed only while expanded.
+        MapSideMenu(
+            section = menuSection,
+            expanded = menuExpanded,
+            onSelect = { section ->
+                if (menuExpanded && menuSection == section) menuExpanded = false
+                else {
+                    menuSection = section
+                    menuExpanded = true
+                }
+            },
+            onDismiss = { menuExpanded = false }
+        ) { section ->
+            when (section) {
+                MapMenuSection.FILTERS -> {
+                    MapFilter("Nodes / other", NodeRole.NODE.glyph, NodeRole.NODE.color, showNodes) { showNodes = !showNodes }
+                    MapFilter("Repeaters", NodeRole.REPEATER.glyph, NodeRole.REPEATER.color, showRepeaters) { showRepeaters = !showRepeaters }
+                    MapFilter("Room servers", NodeRole.ROOM.glyph, NodeRole.ROOM.color, showRooms) { showRooms = !showRooms }
+                    MapFilter("Favorites only", "★", FAVORITE_COLOR, favoritesOnly) { favoritesOnly = !favoritesOnly }
+                    Text("Receiver stays visible when its location is available.", color = MapMuted, fontSize = 11.sp)
+                    Text("${visibleNodes.size} of ${mapNodes.size} markers visible", color = MapMuted, fontSize = 11.sp)
+                }
+
+                MapMenuSection.MAP_OPTIONS -> {
+                    Text("Basemap: $basemapLabel", color = MapMuted, fontSize = 12.sp)
+                    TextButton(onClick = { menuExpanded = false; basemapOpen = true },
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text("Change basemap / offline packs", color = MapTeal)
+                    }
+                    basemapFallback?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 11.sp) }
+                    HorizontalDivider(color = MapMuted.copy(alpha = 0.25f))
+                    FilterChip(
+                        selected = simulation || showNames,
+                        enabled = !simulation,
+                        onClick = {
+                            showNames = !showNames
+                            mapPrefs.edit().putBoolean("show_node_names", showNames).apply()
+                        },
+                        label = { Text("Node labels") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    FilterChip(selected = routesEnabled, onClick = { routesEnabled = !routesEnabled },
+                        label = { Text("Show packet routes") }, modifier = Modifier.fillMaxWidth())
+                    TextButton(onClick = { menuExpanded = false; routeOptionsOpen = true },
+                        modifier = Modifier.fillMaxWidth()) { Text(if (BuildConfig.DEBUG) "Route categories & simulation" else "Route categories", color = MapTeal) }
+                    TextButton(
+                        enabled = styleReady && visibleNodes.isNotEmpty(),
+                        onClick = {
+                            map?.let { activeMap ->
+                                fitMapNodes(activeMap, mapView, visibleNodes)
+                                searchFocused = false
+                                framedSignature = nodeSignature
+                            }
+                            menuExpanded = false
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Fit visible nodes", color = if (styleReady && visibleNodes.isNotEmpty()) MapTeal else MapMuted) }
+                }
+
+                MapMenuSection.TOOLS -> {
+                    TextButton(
+                        enabled = styleReady && mapNodes.isNotEmpty(),
+                        onClick = { menuExpanded = false; searchOpen = true },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Search nodes", color = if (styleReady && mapNodes.isNotEmpty()) MapTeal else MapMuted) }
+                    if (!simulation) {
+                        TextButton(onClick = { menuExpanded = false; storageOpen = true },
+                            modifier = Modifier.fillMaxWidth()) { Text("Stored map nodes", color = MapTeal) }
+                        if (archive.loading) Text("Loading saved nodes…", color = MapMuted, fontSize = 10.sp)
+                        archive.error?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 10.sp) }
+                    }
+                    HorizontalDivider(color = MapMuted.copy(alpha = 0.25f))
+                    TextButton(onClick = { showLegend = !showLegend }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (showLegend) "Hide legend" else "Show map legend", color = MapTeal)
+                    }
+                    if (showLegend) {
+                        for (role in NodeRole.values()) {
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                Surface(color = Color(AndroidColor.parseColor(role.color)), shape = RoundedCornerShape(4.dp)) {
+                                    Text(role.glyph, color = Color.White, fontSize = 12.sp,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                                }
+                                Text(role.title, color = MapMuted, fontSize = 11.sp)
+                            }
+                        }
+                        Text("★ Favorite · C Cached location", color = MapMuted, fontSize = 11.sp)
+                        Text("Solid route = complete · dashed = partial · arrows show direction", color = MapMuted, fontSize = 11.sp)
+                    }
+                    TextButton(onClick = { showDiagnostics = !showDiagnostics }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (showDiagnostics) "Hide diagnostics" else "Show diagnostics", color = MapTeal)
+                    }
+                    if (showDiagnostics) {
+                        Text("MESHTop ${BuildConfig.VERSION_NAME}", color = MapTeal, fontSize = 11.sp)
+                        Text(if (styleReady) "Map style loaded" else "Waiting for map style…", color = MapMuted, fontSize = 10.sp)
+                        Text("Basemap: $basemapLabel · style revision $styleRevision", color = MapMuted, fontSize = 10.sp)
+                        desiredPack?.let { Text("Pack zoom: ${it.header.minZoom}–${it.header.maxZoom} · ${it.attribution}", color = MapMuted, fontSize = 10.sp) }
+                        basemapFallback?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 10.sp) }
+                        Text("${nodes.count { !it.cached }} current radio · ${nodes.count { it.cached }} cached · ${archive.nodes.size} saved", color = MapMuted, fontSize = 10.sp)
+                        Text("Native markers expected: ${visibleNodes.size} · refreshes: $nodeUpdates", color = MapMuted, fontSize = 10.sp)
+                        Text(renderDiagnostics, color = MapMuted, fontSize = 10.sp)
+                        Text("Receiver: ${if (receiver != null) "reported location" else "location unavailable"}", color = MapMuted, fontSize = 10.sp)
+                        Text("${result.routes.count { it.complete }} complete · ${result.routes.count { !it.complete }} partial · ${result.unresolved} unresolved",
+                            color = MapMuted, fontSize = 10.sp)
+                        Text("${result.ambiguousHops} ambiguous hops · ${result.missingHops} missing hops · ${result.unsupported} direct-routed (history unavailable) · ${result.expired} expired",
+                            color = MapMuted, fontSize = 10.sp)
+                    }
+                }
+            }
+        }
+
     }
 
     if (basemapOpen) {
@@ -1256,7 +1312,8 @@ private fun MapFilter(label: String, glyph: String, color: String, selected: Boo
     FilterChip(
         selected = selected,
         onClick = onClick,
-        label = { Text(label, fontSize = 11.sp) },
+        label = { Text(label, fontSize = 12.sp) },
+        modifier = Modifier.fillMaxWidth(),
         leadingIcon = {
             Surface(color = Color(AndroidColor.parseColor(color)), shape = RoundedCornerShape(4.dp)) {
                 Text(glyph, color = Color.White, fontSize = 12.sp,
