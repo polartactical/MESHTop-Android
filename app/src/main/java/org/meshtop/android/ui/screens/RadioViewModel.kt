@@ -3,6 +3,7 @@ package org.meshtop.android.ui.screens
 import android.app.Application
 import android.bluetooth.BluetoothManager
 import android.os.SystemClock
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -48,7 +49,8 @@ data class RadioConversation(
     val id: Long, val key: String, val name: String, val role: Int,
     val hasLocation: Boolean, val latitude: Double, val longitude: Double,
     val channel: String, val sender: String, val sourceHash: Int,
-    val radioSession: Long = 0L
+    val radioSession: Long = 0L,
+    val receptionSequence: Long = 0L
 )
 /** Radio command result only. It is not an over-the-air delivery receipt. */
 enum class AdvertSendState {
@@ -110,6 +112,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val _bleDiagnostics = MutableStateFlow(BleDiagnostics())
     val bleDiagnostics: StateFlow<BleDiagnostics> = _bleDiagnostics.asStateFlow()
     val snapshot: StateFlow<RadioSnapshot> = _snapshot.asStateFlow()
+    // This in-memory accumulator runs on the serialized snapshot path, even off the FEED tab.
+    private val trafficRecorder = TrafficRecorder()
+    private val _trafficHistory = MutableStateFlow(TrafficHistory())
+    val trafficHistory: StateFlow<TrafficHistory> = _trafficHistory.asStateFlow()
+    private val _trafficExportStatus = MutableStateFlow("")
+    val trafficExportStatus: StateFlow<String> = _trafficExportStatus.asStateFlow()
+    private var pendingTrafficCsv: String? = null
     private val nodeStore = NodeArchiveStore(app.applicationContext)
     private val nodeStoreMutex = Mutex()
     private val _nodeArchive = MutableStateFlow(NodeArchiveState())
@@ -325,6 +334,41 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Capture the selected window before opening Android's save-file picker.
+     * Keeping the CSV in the ViewModel survives a configuration change without a large saved-state Bundle. */
+    fun stageTrafficExport(csv: String) {
+        pendingTrafficCsv = csv
+        _trafficExportStatus.value = ""
+    }
+
+    fun finishTrafficExport(uri: Uri?) {
+        val csv = pendingTrafficCsv
+        pendingTrafficCsv = null
+        if (uri == null) {
+            _trafficExportStatus.value = "Export canceled"
+            return
+        }
+        if (csv == null) {
+            _trafficExportStatus.value = "Export expired. Select Export CSV again."
+            return
+        }
+        _trafficExportStatus.value = "Saving CSV…"
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val output = getApplication<Application>().contentResolver.openOutputStream(uri, "wt")
+                        ?: error("Could not open document")
+                    output.bufferedWriter(Charsets.UTF_8).use { it.write(csv) }
+                }
+                _trafficExportStatus.value = "CSV saved"
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                _trafficExportStatus.value = "Could not save CSV: ${ex.javaClass.simpleName}"
+            }
+        }
+    }
+
     fun startScan() { scanner.start() }
     fun stopScan() { scanner.stop() }
 
@@ -496,6 +540,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             lastMergedLive = null
             return
         }
+        trafficRecorder.observe(live.radioSession, linkReady, System.currentTimeMillis(), live.heardPackets)
+            ?.let { _trafficHistory.value = it }
         val key = listOf(live.selfName, live.deviceName)
             .filter { it.isNotBlank() }.joinToString("|")
         if (live.stateName == "Connected" && key.isNotBlank()) {
@@ -596,7 +642,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     hasLocation = item.optBoolean("hasLocation"), latitude = item.optDouble("lat"),
                     longitude = item.optDouble("lon"), channel = item.optString("channel"),
                     sender = item.optString("sender"), sourceHash = item.optInt("srcHash", -1),
-                    radioSession = item.optLong("radioSession")
+                    radioSession = item.optLong("radioSession"),
+                    receptionSequence = item.optLong("receptionSequence")
                 ))
             }
         }
