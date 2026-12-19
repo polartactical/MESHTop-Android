@@ -63,7 +63,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.viewmodel.compose.viewModel
 import org.maplibre.android.MapLibre
 import org.maplibre.android.annotations.Icon
 import org.maplibre.android.annotations.IconFactory
@@ -132,12 +131,11 @@ private data class MapNode(
 
 
 @Composable
-fun LiveMapScreen(vm: RadioViewModel) {
+internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, offlineVm: OfflineMapPackViewModel) {
     val snapshot by vm.snapshot.collectAsState()
     val archive by vm.nodeArchive.collectAsState()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val offlineVm: OfflineMapPackViewModel = viewModel()
     val offlineState by offlineVm.state.collectAsState()
     val selectedPack = offlineState.packs.firstOrNull { it.id == offlineState.selectedId }
     var basemapOpen by rememberSaveable { mutableStateOf(false) }
@@ -164,27 +162,29 @@ fun LiveMapScreen(vm: RadioViewModel) {
             (value as? Boolean)?.let { key to it }
         }.toMap())
     }
-    var showNodes by rememberSaveable { mutableStateOf(true) }
-    var showRepeaters by rememberSaveable { mutableStateOf(true) }
-    var showRooms by rememberSaveable { mutableStateOf(true) }
-    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
+    val preferences by settings.state.collectAsState()
+    // Debug simulation changes are transient and cannot overwrite live map preferences.
+    var simulation by remember { mutableStateOf(false) }
+    var demoOptions by remember { mutableStateOf(MapDisplayPreferences()) }
+    val mapOptions = if (simulation) demoOptions else preferences.map
+    val updateOptions: ((MapDisplayPreferences) -> MapDisplayPreferences) -> Unit = { change ->
+        if (simulation) demoOptions = change(demoOptions) else settings.updateMap(change)
+    }
+    val showNodes = mapOptions.nodes
+    val showRepeaters = mapOptions.repeaters
+    val showRooms = mapOptions.rooms
+    val favoritesOnly = mapOptions.favoritesOnly
+    val showNames = mapOptions.labels
+    val showLegend = mapOptions.legend
+    val routesEnabled = mapOptions.routes
+    val routeKindMask = mapOptions.routeKindMask
+    val showDiagnostics = mapOptions.diagnostics
     var selectedKey by remember { mutableStateOf<String?>(null) }
-    val mapPrefs = remember(context) {
-        context.getSharedPreferences("meshtop_map_options", Context.MODE_PRIVATE)
-    }
-    var showNames by remember(mapPrefs) {
-        mutableStateOf(mapPrefs.getBoolean("show_node_names", false))
-    }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var storageOpen by rememberSaveable { mutableStateOf(false) }
     var routeOptionsOpen by rememberSaveable { mutableStateOf(false) }
     var menuSection by rememberSaveable { mutableStateOf(MapMenuSection.FILTERS) }
     var menuExpanded by rememberSaveable { mutableStateOf(false) }
-    var showLegend by rememberSaveable { mutableStateOf(false) }
-    var routesEnabled by rememberSaveable { mutableStateOf(true) }
-    var routeKindMask by rememberSaveable { mutableIntStateOf((1 shl RouteKind.values().size) - 1) }
-    // The demo is deliberately not saved in preferences or the ViewModel.
-    var simulation by remember { mutableStateOf(false) }
     var priorCamera by remember { mutableStateOf<CameraPosition?>(null) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) {
@@ -294,7 +294,6 @@ fun LiveMapScreen(vm: RadioViewModel) {
     var fittedPackId by remember { mutableStateOf<String?>(null) }
     var framedSignature by remember { mutableStateOf("") }
     var renderDiagnostics by remember { mutableStateOf("Waiting for camera idle…") }
-    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     val diagnosticsVisible = menuExpanded && menuSection == MapMenuSection.TOOLS && showDiagnostics
     var markerKeys by remember { mutableStateOf<Map<Long, String>>(emptyMap()) }
     // Reuse each icon variant across all markers to avoid allocating a bitmap per node.
@@ -311,6 +310,8 @@ fun LiveMapScreen(vm: RadioViewModel) {
 
     val toggleSimulation: () -> Unit = {
         if (!simulation) {
+            // Start the demo with all sample categories visible and leave saved options alone.
+            demoOptions = MapDisplayPreferences()
             priorCamera = map?.cameraPosition
         } else if (nodes.isEmpty() && liveReceiver == null) {
             priorCamera?.let { map?.moveCamera(CameraUpdateFactory.newCameraPosition(it)) }
@@ -642,10 +643,10 @@ fun LiveMapScreen(vm: RadioViewModel) {
         ) { section ->
             when (section) {
                 MapMenuSection.FILTERS -> {
-                    MapFilter("Nodes / other", NodeRole.NODE.glyph, NodeRole.NODE.color, showNodes) { showNodes = !showNodes }
-                    MapFilter("Repeaters", NodeRole.REPEATER.glyph, NodeRole.REPEATER.color, showRepeaters) { showRepeaters = !showRepeaters }
-                    MapFilter("Room servers", NodeRole.ROOM.glyph, NodeRole.ROOM.color, showRooms) { showRooms = !showRooms }
-                    MapFilter("Favorites only", "★", FAVORITE_COLOR, favoritesOnly) { favoritesOnly = !favoritesOnly }
+                    MapFilter("Nodes / other", NodeRole.NODE.glyph, NodeRole.NODE.color, showNodes) { updateOptions { it.copy(nodes = !it.nodes) } }
+                    MapFilter("Repeaters", NodeRole.REPEATER.glyph, NodeRole.REPEATER.color, showRepeaters) { updateOptions { it.copy(repeaters = !it.repeaters) } }
+                    MapFilter("Room servers", NodeRole.ROOM.glyph, NodeRole.ROOM.color, showRooms) { updateOptions { it.copy(rooms = !it.rooms) } }
+                    MapFilter("Favorites only", "★", FAVORITE_COLOR, favoritesOnly) { updateOptions { it.copy(favoritesOnly = !it.favoritesOnly) } }
                     Text("Receiver stays visible when its location is available.", color = MapMuted, fontSize = 11.sp)
                     Text("${visibleNodes.size} of ${mapNodes.size} markers visible", color = MapMuted, fontSize = 11.sp)
                 }
@@ -662,13 +663,12 @@ fun LiveMapScreen(vm: RadioViewModel) {
                         selected = simulation || showNames,
                         enabled = !simulation,
                         onClick = {
-                            showNames = !showNames
-                            mapPrefs.edit().putBoolean("show_node_names", showNames).apply()
+                            updateOptions { it.copy(labels = !it.labels) }
                         },
                         label = { Text("Node labels") },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    FilterChip(selected = routesEnabled, onClick = { routesEnabled = !routesEnabled },
+                    FilterChip(selected = routesEnabled, onClick = { updateOptions { it.copy(routes = !it.routes) } },
                         label = { Text("Show packet routes") }, modifier = Modifier.fillMaxWidth())
                     TextButton(onClick = { menuExpanded = false; routeOptionsOpen = true },
                         modifier = Modifier.fillMaxWidth()) { Text(if (BuildConfig.DEBUG) "Route categories & simulation" else "Route categories", color = MapTeal) }
@@ -699,7 +699,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                         archive.error?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 10.sp) }
                     }
                     HorizontalDivider(color = MapMuted.copy(alpha = 0.25f))
-                    TextButton(onClick = { showLegend = !showLegend }, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { updateOptions { it.copy(legend = !it.legend) } }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (showLegend) "Hide legend" else "Show map legend", color = MapTeal)
                     }
                     if (showLegend) {
@@ -716,7 +716,7 @@ fun LiveMapScreen(vm: RadioViewModel) {
                         Text("★ Favorite · C Cached location", color = MapMuted, fontSize = 11.sp)
                         Text("Solid route = complete · dashed = partial · arrows show direction", color = MapMuted, fontSize = 11.sp)
                     }
-                    TextButton(onClick = { showDiagnostics = !showDiagnostics }, modifier = Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { updateOptions { it.copy(diagnostics = !it.diagnostics) } }, modifier = Modifier.fillMaxWidth()) {
                         Text(if (showDiagnostics) "Hide diagnostics" else "Show diagnostics", color = MapTeal)
                     }
                     if (showDiagnostics) {
@@ -790,8 +790,8 @@ fun LiveMapScreen(vm: RadioViewModel) {
             result = result,
             receiverKnown = receiver != null,
             simulation = simulation,
-            onToggleEnabled = { routesEnabled = !routesEnabled },
-            onToggleKind = { routeKindMask = routeKindMask xor (1 shl it.ordinal) },
+            onToggleEnabled = { updateOptions { it.copy(routes = !it.routes) } },
+            onToggleKind = { kind -> updateOptions { it.copy(routeKindMask = it.routeKindMask xor (1 shl kind.ordinal)) } },
             onToggleSimulation = toggleSimulation,
             onDismiss = { routeOptionsOpen = false }
         )

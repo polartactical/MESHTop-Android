@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-30 (persistent radio traffic history).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-31 (centralized application settings).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -74,6 +74,18 @@ Each newly seen native reception is submitted once to a bounded background IO qu
 Retention defaults to 7 days; choose 1, 7 or 30 days. Reducing retention requires confirmation and removes older records immediately. The archive additionally keeps at most 50,000 receptions (oldest first eviction). Cleanup runs at startup, on writes and periodically while the app is alive; SQLite may reuse deleted pages. **Clear saved traffic history** requires confirmation and deletes preceding saved receptions without replaying buffered packets. Subsequent receptions are saved normally; current live-session stats, map nodes, watches, chat history and previously exported files are untouched. Previously collected PR #29 in-memory history cannot be restored after upgrading.
 
 **Export saved period (CSV)** writes the exact displayed saved rows, with an anonymous archive-link column and reception sequence. Export streams to a user-selected Android document on an IO dispatcher. The live-session and debug exports remain available and unchanged in format.
+
+## Application settings (0.4.0-31)
+
+Open the gear in the normal app header, the Settings rail item when the header is compact/hidden, or **STATUS → Application settings** (available in all layouts). Settings is a scrollable app page; Back returns to the previous tab. Existing navigation and map overlay menus remain available.
+
+- **Map:** select the current online/radio-only/installed offline basemap; persist node/repeater/room/favorite filters, labels, route visibility and route categories, legend expansion and map diagnostics. Changes in the map's menus update the same preferences. Menus still start collapsed; debug simulation has independent transient display options. Import/delete map packs remains in MAP.
+- **Display:** compact header, optional keep-screen-awake while the app view is visible (may increase battery use), and default Live session/Saved history analytics view.
+- **Radio and monitoring:** optional confirmation for manual Disconnect/Reconnect, plus the existing My Nodes quiet threshold. The actual radio configuration and explicit direct/flood advert choices are unchanged. No automatic reconnection/transmission or background service is introduced.
+- **Traffic storage:** select the existing saved traffic retention of 1, 7 or 30 days; reducing it requires confirmation. Actual export/clear remains in Saved history.
+- **Diagnostics:** choose whether map diagnostics are expanded in Tools and recent native events shown in STATUS. These are display-only controls; diagnostic collection and exports are unchanged.
+
+The app preferences reuse the existing map-options file and migrate the existing label preference without resetting it. Basemap selection, watch threshold and retention are still owned by their existing settings/storage implementations. Reset app preferences needs confirmation and resets display and manual connection-confirmation options only; it does not change the selected basemap, watch threshold, retention or delete stored nodes, watchlists, messages, saved traffic or map packs.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

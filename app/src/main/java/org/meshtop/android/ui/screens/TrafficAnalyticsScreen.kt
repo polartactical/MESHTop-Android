@@ -55,8 +55,8 @@ private val AnalyticsBlue = Color(0xFF659CDE)
 private val AnalyticsPurple = Color(0xFFAA8EE2)
 
 @Composable
-internal fun TrafficAnalyticsScreen(vm: RadioViewModel) {
-    var saved by rememberSaveable { mutableStateOf(false) }
+internal fun TrafficAnalyticsScreen(vm: RadioViewModel, openSavedAnalytics: Boolean) {
+    var saved by rememberSaveable { mutableStateOf(openSavedAnalytics) }
     // A single launcher at a stable composition location for both export types.
     val saveCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) {
         vm.finishTrafficExport(it)

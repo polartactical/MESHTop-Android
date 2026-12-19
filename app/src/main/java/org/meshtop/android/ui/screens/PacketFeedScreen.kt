@@ -42,7 +42,7 @@ private val FeedTeal = Color(0xFF39C6A5)
 private val FeedMuted = Color(0xFFB0C0C4)
 
 @Composable
-fun PacketFeedScreen(vm: RadioViewModel) {
+internal fun PacketFeedScreen(vm: RadioViewModel, openSavedAnalytics: Boolean) {
     var analytics by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = analytics) { analytics = false }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -51,7 +51,7 @@ fun PacketFeedScreen(vm: RadioViewModel) {
             FilterChip(selected = analytics, onClick = { analytics = true }, label = { Text("Analytics") })
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (analytics) TrafficAnalyticsScreen(vm) else PacketFeedContent(vm)
+            if (analytics) TrafficAnalyticsScreen(vm, openSavedAnalytics) else PacketFeedContent(vm)
         }
     }
 }
