@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -49,6 +50,10 @@ import org.meshtop.android.ui.screens.LiveMapScreen
 import org.meshtop.android.ui.screens.PacketFeedScreen
 import org.meshtop.android.ui.screens.MyNodesScreen
 import org.meshtop.android.ui.screens.MyNodesViewModel
+import org.meshtop.android.ui.screens.AppPreferences
+import org.meshtop.android.ui.screens.AppSettingsViewModel
+import org.meshtop.android.ui.screens.OfflineMapPackViewModel
+import org.meshtop.android.ui.screens.AppSettingsScreen
 import org.meshtop.android.BuildConfig
 import java.text.DateFormat
 import java.util.Date
@@ -64,7 +69,25 @@ private val tabs = listOf("MAP", "FEED", "CHATTER", "MY NODES", "MESH", "STATUS"
 @Composable
 fun MESHTopApp(vm: RadioViewModel = viewModel()) {
     var selected by rememberSaveable { mutableStateOf("MAP") }
+    var settingsFrom by rememberSaveable { mutableStateOf("STATUS") }
+    val settings: AppSettingsViewModel = viewModel()
+    val offlineMaps: OfflineMapPackViewModel = viewModel()
+    val preferences by settings.state.collectAsState()
     val watches: MyNodesViewModel = viewModel()
+    val openSettings: () -> Unit = {
+        if (selected != "SETTINGS") {
+            settingsFrom = selected
+            selected = "SETTINGS"
+        }
+    }
+    val closeSettings: () -> Unit = { selected = settingsFrom.takeIf { it in tabs } ?: "STATUS" }
+    val screenView = LocalView.current
+    // Keep the display on only while the app's view is visible; no wake lock or background service.
+    DisposableEffect(screenView, preferences.keepScreenAwake) {
+        val previous = screenView.keepScreenOn
+        screenView.keepScreenOn = previous || preferences.keepScreenAwake
+        onDispose { screenView.keepScreenOn = previous }
+    }
     val quietCount by remember(watches) {
         watches.state.map { it.quietCount }.distinctUntilChanged()
     }.collectAsState(initial = 0)
@@ -92,7 +115,9 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
 
     // Child handlers (conversation/contact details and simulation) have priority.
     // At the root Map, leave Back to Android rather than trapping the user.
-    BackHandler(enabled = selected != "MAP") { selected = "MAP" }
+    BackHandler(enabled = selected != "MAP") {
+        if (selected == "SETTINGS") closeSettings() else selected = "MAP"
+    }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Teal, background = Ink, surface = Panel, onBackground = Color.White, onSurface = Color.White)) {
         BoxWithConstraints(Modifier.fillMaxSize().background(Ink)) {
@@ -113,7 +138,7 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                             if (!shortWindow) {
                                 Text("M", color = Teal, fontSize = 25.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(16.dp))
                             }
-                            // A short landscape rail may not fit all six destinations.
+                            // A short landscape rail may not fit all destinations.
                             // Scroll the rail independently so no tab becomes inaccessible.
                             Column(
                                 Modifier.weight(1f).verticalScroll(rememberScrollState()),
@@ -123,18 +148,25 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                                 tabs.forEachIndexed { index, tab ->
                                     NavigationRailItem(selected = selected == tab, onClick = { selected = tab }, icon = { NavigationTabIcon(icons[index], tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
                                 }
+                                if (shortWindow || preferences.compactHeader) {
+                                    NavigationRailItem(
+                                        selected = selected == "SETTINGS", onClick = openSettings,
+                                        icon = { Icon(Icons.Default.Settings, contentDescription = "Application settings") },
+                                        label = { Text("SETTINGS", fontSize = 9.sp) }, alwaysShowLabel = false
+                                    )
+                                }
                             }
                         }
                     }
                     // Keep MainPage at one composition location when changing window size,
                     // so a rotation doesn't swap out the entire screen or its Back handler.
                     Column(Modifier.weight(1f).fillMaxHeight().padding(if (shortWindow) 8.dp else if (useRail) 18.dp else 14.dp)) {
-                        if (!shortWindow) {
-                            Header()
+                        if (!shortWindow && !preferences.compactHeader) {
+                            Header(onSettings = openSettings, settingsOpen = selected == "SETTINGS")
                             Spacer(Modifier.height(if (useRail) 18.dp else 14.dp))
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            MainPage(selected, vm, watches)
+                            MainPage(selected, vm, watches, settings, preferences, offlineMaps, openSettings, closeSettings)
                         }
                     }
                 }
@@ -159,25 +191,35 @@ private fun NavigationTabIcon(
 }
 
 @Composable
-private fun Header() {
+private fun Header(onSettings: () -> Unit, settingsOpen: Boolean) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Column {
             Text("MESHTop", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
             Text("ANDROID  ·  MESHCORE COMPANION", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
         }
-        Surface(color = Panel, shape = RoundedCornerShape(20.dp)) {
-            Text("●  COMPANION CLIENT", color = Teal, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+        if (!settingsOpen) IconButton(onClick = onSettings) {
+            Icon(Icons.Default.Settings, contentDescription = "Application settings", tint = Teal)
         }
     }
 }
 
 @Composable
-private fun MainPage(page: String, vm: RadioViewModel, watches: MyNodesViewModel) {
+private fun MainPage(
+    page: String,
+    vm: RadioViewModel,
+    watches: MyNodesViewModel,
+    settings: AppSettingsViewModel,
+    preferences: AppPreferences,
+    offlineMaps: OfflineMapPackViewModel,
+    openSettings: () -> Unit,
+    closeSettings: () -> Unit
+) {
     when (page) {
-        "MESH" -> RadioScreen(vm)
-        "STATUS" -> DiagnosticsScreen(vm)
-        "MAP" -> LiveMapScreen(vm)
-        "FEED" -> PacketFeedScreen(vm)
+        "SETTINGS" -> AppSettingsScreen(settings, offlineMaps, watches, vm, closeSettings)
+        "MESH" -> RadioScreen(vm, preferences.confirmConnectionActions)
+        "STATUS" -> DiagnosticsScreen(vm, preferences.showRecentProtocolEvents, openSettings)
+        "MAP" -> LiveMapScreen(vm, settings, offlineMaps)
+        "FEED" -> PacketFeedScreen(vm, preferences.openSavedAnalytics)
         "CHATTER" -> PlaceholderScreen("CHATTER", "Regional channel activity from CoreScope will appear here.", Icons.Default.Forum)
         "MY NODES" -> MyNodesScreen(watches)
         else -> PlaceholderScreen("RADIO STATUS", "Companion connection, radio health, packet rate and data-source diagnostics.", Icons.Default.MonitorHeart)
@@ -199,7 +241,7 @@ private fun PlaceholderScreen(title: String, description: String, icon: androidx
 }
 
 @Composable
-private fun DiagnosticsScreen(vm: RadioViewModel) {
+private fun DiagnosticsScreen(vm: RadioViewModel, showRecentEvents: Boolean, openSettings: () -> Unit) {
     val ble by vm.bleDiagnostics.collectAsState()
     val radio by vm.snapshot.collectAsState()
     val transport by vm.transportState.collectAsState()
@@ -247,6 +289,11 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        OutlinedButton(onClick = openSettings, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Default.Settings, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text("Application settings")
+        }
         Text("BLE / PROTOCOL DIAGNOSTICS", color = Teal, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
         OutlinedButton(onClick = {
             val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -315,7 +362,7 @@ private fun DiagnosticsScreen(vm: RadioViewModel) {
         if (parseError != "None") {
             DiagnosticCard("RAW NATIVE SNAPSHOT", listOf("JSON (truncated)" to rawSnapshot))
         }
-        if (protocolEvents.isNotEmpty()) {
+        if (showRecentEvents && protocolEvents.isNotEmpty()) {
             DiagnosticCard("RECENT NATIVE EVENTS", protocolEvents.takeLast(24).mapIndexed { index, event ->
                 "Event ${protocolEvents.size - minOf(24, protocolEvents.size) + index + 1}" to event
             })
@@ -345,7 +392,7 @@ private fun DiagnosticCard(title: String, rows: List<Pair<String, String>>) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RadioScreen(vm: RadioViewModel) {
+private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
     val devices by vm.devices.collectAsState()
     val scanning by vm.scanning.collectAsState()
     val transport by vm.transportState.collectAsState()
@@ -355,6 +402,11 @@ private fun RadioScreen(vm: RadioViewModel) {
     var selectedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedContactKey by rememberSaveable { mutableStateOf<String?>(null) }
     val menuListState = rememberLazyListState()
+    var connectionAction by rememberSaveable { mutableStateOf<String?>(null) }
+    fun requestConnectionAction(action: String) {
+        if (confirmConnectionActions) connectionAction = action
+        else if (action == "Reconnect") vm.reconnect() else vm.disconnect()
+    }
     val selectedConversation = snapshot.conversations.firstOrNull { it.id == selectedConversationId }
     val selectedContact = snapshot.contacts.firstOrNull { it.key == selectedContactKey }
 
@@ -428,8 +480,8 @@ private fun RadioScreen(vm: RadioViewModel) {
                             Icon(Icons.Default.BluetoothSearching, null); Spacer(Modifier.width(6.dp)); Text("Scan radios")
                         }
                         OutlinedButton(onClick = vm::stopScan, enabled = scanning) { Text("Stop") }
-                        OutlinedButton(onClick = vm::disconnect) { Text("Disconnect") }
-                        OutlinedButton(onClick = vm::reconnect, enabled = ble.deviceAddress != "—" && ble.deviceAddress.isNotBlank()) { Text("Reconnect") }
+                        OutlinedButton(onClick = { requestConnectionAction("Disconnect") }) { Text("Disconnect") }
+                        OutlinedButton(onClick = { requestConnectionAction("Reconnect") }, enabled = ble.deviceAddress != "—" && ble.deviceAddress.isNotBlank()) { Text("Reconnect") }
                     }
                     HorizontalDivider(color = Muted.copy(alpha = 0.25f), modifier = Modifier.padding(vertical = 4.dp))
                     AdvertControls(snapshot, vm)
@@ -513,6 +565,19 @@ private fun RadioScreen(vm: RadioViewModel) {
         item(key = "mesh-pairing-help") {
             Text("Pairing is handled by Android's system Bluetooth UI. If prompted, enter the radio's BLE PIN (MeshCore default: 123456 unless changed).", color = Muted, fontSize = 10.sp)
         }
+    }
+    connectionAction?.let { action ->
+        AlertDialog(
+            onDismissRequest = { connectionAction = null },
+            title = { Text("$action radio?") },
+            text = { Text(if (action == "Reconnect") "This replaces the current Bluetooth link and starts a new live session."
+                else "This ends the current Bluetooth listening session.") },
+            confirmButton = { TextButton(onClick = {
+                connectionAction = null
+                if (action == "Reconnect") vm.reconnect() else vm.disconnect()
+            }) { Text(action) } },
+            dismissButton = { TextButton(onClick = { connectionAction = null }) { Text("Cancel") } }
+        )
     }
 }
 

@@ -50,7 +50,9 @@
 - PR #27: manual direct/flood self adverts via the existing companion command queue; user confirmed working and merged.
 - PR #28: floating right-edge map menus; no viewport resize, collapse on outside tap/Back, preserve filters and existing map actions. Merged.
 - PR #29: local packet activity analytics in FEED; user reported functions working, full one-hour observation remains to be confirmed.
-- PR #30: persistent app-private SQLite traffic archive; separate Live session/Saved history views, 24-hour, 7-day and 30-day windows, configurable age and row caps, confirmed clear, CSV streaming and background IO queue. Local acceptance pending.
+- PR #30: persistent app-private SQLite traffic archive; separate Live session/Saved history views, 24-hour, 7-day and 30-day windows, configurable age and row caps, confirmed clear, CSV streaming and background IO queue. Merged; sustained observation/retention acceptance pending.
+- PR #31: centralized application settings (shared map options, display, manual connection confirmation, existing basemap/watch/retention preferences, diagnostics and non-destructive reset). Device acceptance pending.
+- Next planned: PR #32 messaging improvements (emoji picker, explicit retry where supported, delivery details and conversation controls).
 
 ## Deferred
 - Persistent chat history debugging remains on the backburner; the 0.3.1 persistence implementation is not considered fully working.
