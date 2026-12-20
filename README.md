@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-32 (messaging improvements).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-33 (direct-message location sharing and compact advert controls).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -93,7 +93,13 @@ MESH conversations have an integrated emoji picker, a UTF-8 byte counter for the
 
 Tap or long-press a bubble for message details, copy text or insert it into the draft. Status distinguishes queued/sending, radio accepted, direct acknowledgment, failed/uncertain, no delivery receipt and unknown status. Channel relay evidence is separate from recipient delivery. Historical status is not a guarantee that a new transmission will succeed.
 
-A failed outgoing attempt can be explicitly retried once on the same radio link if its native attempt ID and status still match. Retry asks for confirmation, may cause a duplicate if the original was transmitted, and queues a new message, leaving the original status untouched. Missing receipts never trigger a retry. Retrying earlier-link/cached messages is intentionally not enabled; insert text into a draft, verify the current destination, and send manually if appropriate. Attempt IDs are runtime metadata only, not wire data or stored in the SQLite chat history. Persistent conversation history repair remains deferred to PR #33.
+A failed outgoing attempt can be explicitly retried once on the same radio link if its native attempt ID and status still match. Retry asks for confirmation, may cause a duplicate if the original was transmitted, and queues a new message, leaving the original status untouched. Missing receipts never trigger a retry. Retrying earlier-link/cached messages is intentionally not enabled; insert text into a draft, verify the current destination, and send manually if appropriate. Attempt IDs are runtime metadata only, not wire data or stored in the SQLite chat history. Persistent conversation history repair remains deferred to PR #35.
+
+## Location messages and compact advert controls (0.4.0-33)
+
+In a direct conversation, use the location-pin button when the connected companion reports a valid self location. The preview identifies the recipient and the radio's coordinates (rounded to four decimal places). Insert appends a plain-text location line to the draft without replacing its existing contents; the regular 150-byte limit applies. Press Send separately after reviewing the text. No phone GPS, background collection, internet request, radio setting change or automatic transmission is introduced. The reported position may be configured rather than current; a disconnect, missing position or invalid coordinates disable the action. Channel conversations do not show the shortcut. Sent coordinates are ordinary message content and may be retained by local chat history and the recipient.
+
+The MESH advert dialog has concise direct/flood explanations, with Direct, Flood and Cancel in the dialog's action area instead of its scrollable body. The radio still uses its configured identity and location-sharing settings. Confirmation is discarded when the link changes; queuing also checks the expected link/identity. No change to the advert wire command or status reporting.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

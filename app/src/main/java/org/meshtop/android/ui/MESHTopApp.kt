@@ -583,8 +583,9 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
 /** One manual advert, with the mode selected explicitly on each request. */
 @Composable
 private fun AdvertControls(snapshot: RadioSnapshot, vm: RadioViewModel) {
-    var choosing by rememberSaveable { mutableStateOf(false) }
-    var requestError by remember { mutableStateOf("") }
+    // Do not carry a pending broadcast confirmation to a different companion link.
+    var choosing by remember(snapshot.radioSession, snapshot.selfKey) { mutableStateOf(false) }
+    var requestError by remember(snapshot.radioSession, snapshot.selfKey) { mutableStateOf("") }
     val enabled = snapshot.stateName == "Connected" && snapshot.advertState != AdvertSendState.PENDING
     val mode = if (snapshot.advertFlood) "Flood" else "Direct"
     val status = when (snapshot.advertState) {
@@ -618,7 +619,7 @@ private fun AdvertControls(snapshot: RadioSnapshot, vm: RadioViewModel) {
     }
     if (choosing) {
         fun send(flood: Boolean) {
-            if (vm.sendAdvert(flood)) choosing = false
+            if (vm.sendAdvert(flood, snapshot.radioSession, snapshot.selfKey)) choosing = false
             else requestError = "Radio is not ready or another advert is pending."
         }
         AlertDialog(
@@ -626,21 +627,22 @@ private fun AdvertControls(snapshot: RadioSnapshot, vm: RadioViewModel) {
             title = { Text("Send advert") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Announce the connected radio using its configured identity and location-sharing settings.")
-                    Text("Other radios can receive the advert. Check the radio's location-sharing settings before broadcasting.", color = Muted, fontSize = 12.sp)
                     if (snapshot.selfName.isNotBlank()) {
-                        Text("Radio: ${snapshot.selfName}", color = Teal, fontSize = 12.sp)
+                        Text(snapshot.selfName, color = Teal, fontSize = 12.sp, maxLines = 1)
                     }
-                    OutlinedButton(onClick = { send(false) }, enabled = enabled,
-                        modifier = Modifier.fillMaxWidth()) { Text("Direct advert") }
-                    Text("For radios in direct RF range.", color = Muted, fontSize = 11.sp)
-                    Button(onClick = { send(true) }, enabled = enabled,
-                        modifier = Modifier.fillMaxWidth()) { Text("Flood advert") }
-                    Text("May be forwarded through repeaters and reach radios farther away.", color = Muted, fontSize = 11.sp)
+                    Text("Direct: nearby radios. Flood: may be forwarded by repeaters.", fontSize = 13.sp)
+                    Text("Uses the radio's configured identity and location-sharing settings.", color = Muted, fontSize = 12.sp)
                     if (requestError.isNotBlank()) Text(requestError, color = Amber, fontSize = 11.sp)
                 }
             },
-            confirmButton = { TextButton(onClick = { choosing = false }) { Text("Cancel") } }
+            // Keep transmission actions outside the scrolling text area, including in landscape.
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { send(false) }, enabled = enabled) { Text("Direct") }
+                    TextButton(onClick = { send(true) }, enabled = enabled) { Text("Flood") }
+                }
+            },
+            dismissButton = { TextButton(onClick = { choosing = false }) { Text("Cancel") } }
         )
     }
 }

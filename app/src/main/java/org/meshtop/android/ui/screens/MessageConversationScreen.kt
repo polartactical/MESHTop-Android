@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -85,6 +86,8 @@ internal fun MessageConversationScreen(
     }
     var error by remember(key) { mutableStateOf<String?>(null) }
     var emojiOpen by remember(key) { mutableStateOf(false) }
+    var locationPreview by remember(key) { mutableStateOf<String?>(null) }
+    val locationMessage = radioLocationMessage(snapshot, conversation)
     var actionMessage by remember(key) { mutableStateOf<RadioMessage?>(null) }
     var retryTarget by remember(key) { mutableStateOf<RadioMessage?>(null) }
     val retried by vm.retriedAttempts.collectAsState()
@@ -138,6 +141,16 @@ internal fun MessageConversationScreen(
                             if (connected) "" else " · DISCONNECTED",
                         color = ChatMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (!conversation.isChannel) {
+                    IconButton(
+                        enabled = locationMessage != null,
+                        onClick = { locationPreview = locationMessage }
+                    ) {
+                        Icon(Icons.Default.LocationOn,
+                            contentDescription = if (locationMessage != null) "Insert radio location" else "Radio location unavailable",
+                            tint = if (locationMessage != null) ChatTeal else ChatMuted)
+                    }
                 }
                 if (showLatest) IconButton(onClick = {
                     scope.launch { if (conversation.messages.isNotEmpty()) listState.animateScrollToItem(conversation.messages.lastIndex) }
@@ -204,6 +217,33 @@ internal fun MessageConversationScreen(
         emojiOpen = false
         insertText(it)
     })
+
+    locationPreview?.let { preview ->
+        AlertDialog(
+            onDismissRequest = { locationPreview = null },
+            title = { Text("Share radio location?") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("To: ${conversation.title}", color = ChatTeal, fontWeight = FontWeight.SemiBold)
+                    Text(preview, color = Color.White)
+                    Text("This is the connected radio's reported position, not live phone GPS. Only share it with a recipient you trust. Nothing is sent until you tap Send.", color = ChatMuted, fontSize = 12.sp)
+                    if (locationMessage != preview) Text("Radio location is no longer available or has changed. Reopen to review the latest position.", color = ChatAmber, fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = locationMessage == preview, onClick = {
+                    val edit = appendLocationToDraft(field.text, preview)
+                    if (edit == null) {
+                        error = "Location does not fit the current message. Shorten the draft and try again."
+                    } else {
+                        changeField(TextFieldValue(edit.text, TextRange(edit.cursor)))
+                    }
+                    locationPreview = null
+                }) { Text("Insert into draft") }
+            },
+            dismissButton = { TextButton(onClick = { locationPreview = null }) { Text("Cancel") } }
+        )
+    }
 
     // Re-resolve by native attempt ID so a status update while the dialog is open is reflected.
     actionMessage?.let { original ->
