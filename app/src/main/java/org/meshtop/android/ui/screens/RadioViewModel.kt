@@ -37,7 +37,8 @@ data class RadioContact(
 )
 data class RadioMessage(
     val who: String, val text: String, val timestamp: Long, val mine: Boolean,
-    val status: Int, val hops: Int, val heardByCount: Int = 0
+    val status: Int, val hops: Int, val heardByCount: Int = 0,
+    val attemptId: Long = 0, val attemptLink: Long = 0
 )
 data class RadioConversation(
     val id: String, val title: String, val isChannel: Boolean, val unread: Int,
@@ -112,6 +113,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val _bleDiagnostics = MutableStateFlow(BleDiagnostics())
     val bleDiagnostics: StateFlow<BleDiagnostics> = _bleDiagnostics.asStateFlow()
     val snapshot: StateFlow<RadioSnapshot> = _snapshot.asStateFlow()
+    // Composer-only state, accessed from the UI thread. Drafts never enter the native or SQLite history.
+    private val drafts = ConversationDraftBook()
+    internal fun readDraft(key: DraftKey): String = drafts.read(key)
+    internal fun writeDraft(key: DraftKey, text: String) = drafts.write(key, text)
+    private val _retriedAttempts = MutableStateFlow<Set<Long>>(emptySet())
+    internal val retriedAttempts = _retriedAttempts.asStateFlow()
+    private var retryLink = 0L
     // This in-memory accumulator runs on the serialized snapshot path, even off the FEED tab.
     private val trafficArchive = TrafficArchive(app.applicationContext, viewModelScope)
     internal val savedTraffic = trafficArchive.state
@@ -449,11 +457,55 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendText(conversationId: String, text: String): Boolean = synchronized(nativeLock) {
+        sendTextLocked(conversationId, text)
+    }
+
+    internal fun sendDraft(key: DraftKey, text: String): Boolean = synchronized(nativeLock) {
+        if (nativeClosed || !linkReady) return@synchronized false
+        val live = readLiveSnapshotLocked()
+        if (live.stateName != "Connected" || live.radioSession != key.link ||
+            live.selfKey.ifBlank { live.deviceName } != key.radioIdentity) return@synchronized false
+        val destination = live.conversations.firstOrNull { it.id == key.conversationId }
+        if (destination != null) {
+            if (destination.title != key.title) return@synchronized false
+        } else {
+            // A cached DM may not yet exist in the new native transcript. Keep the
+            // existing reopen behavior only when a unique current contact matches.
+            val prefix = key.conversationId.takeIf { it.startsWith("d:") }?.removePrefix("d:")
+                ?: return@synchronized false
+            if (prefix.length != 12) return@synchronized false
+            val contact = live.contacts.singleOrNull { it.key.startsWith(prefix, ignoreCase = true) }
+                ?: return@synchronized false
+            if (contact.type != 1 || contact.name != key.title) return@synchronized false
+        }
+        sendTextLocked(key.conversationId, text)
+    }
+
+    // Called only under nativeLock. Validate the exact trimmed payload before JNI.
+    private fun sendTextLocked(conversationId: String, text: String): Boolean {
+        val payload = text.trim()
         if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected" ||
-            text.isBlank()) return@synchronized false
-        if (!ensureDirectConversationLocked(conversationId)) return@synchronized false
-        val accepted = NativeMeshCore.nativeSendText(nativeHandle, conversationId, text)
+            !validateComposer(payload).canSend) return false
+        if (conversationId.startsWith("c:")) {
+            val slot = conversationId.removePrefix("c:").toIntOrNull() ?: return false
+            if (_snapshot.value.channels.none { it.index == slot }) return false
+        } else if (!conversationId.startsWith("d:") || !ensureDirectConversationLocked(conversationId)) return false
+        val accepted = NativeMeshCore.nativeSendText(nativeHandle, conversationId, payload)
         publishSnapshotLocked(readLiveSnapshotLocked())
+        return accepted
+    }
+
+    /** A deliberate new transmission, never an automatic retry or mutation of the original row. */
+    internal fun retryMessage(conversationId: String, attemptId: Long, expectedLink: Long): Boolean = synchronized(nativeLock) {
+        if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected") return@synchronized false
+        // Do not trust cached/merged history or a stale dialog: recheck an exact native attempt.
+        val live = readLiveSnapshotLocked()
+        if (live.stateName != "Connected" || live.radioSession != expectedLink) return@synchronized false
+        val message = live.conversations.firstOrNull { it.id == conversationId }
+            ?.messages?.singleOrNull { it.attemptId == attemptId } ?: return@synchronized false
+        if (!canRetryMessage(message, live.radioSession, true, _retriedAttempts.value)) return@synchronized false
+        val accepted = sendTextLocked(conversationId, message.text)
+        if (accepted) _retriedAttempts.value = _retriedAttempts.value + attemptId
         accepted
     }
 
@@ -559,6 +611,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             lastMergedLive = null
             return
         }
+        if (live.radioSession != retryLink) {
+            retryLink = live.radioSession
+            _retriedAttempts.value = emptySet()
+        }
         trafficRecorder.observe(live.radioSession, linkReady, System.currentTimeMillis(), live.heardPackets)
             ?.let { _trafficHistory.value = it }
         val key = listOf(live.selfName, live.deviceName)
@@ -636,7 +692,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                         add(RadioMessage(
                             message.optString("who"), message.optString("text"),
                             message.optLong("timestamp"), message.optBoolean("mine"),
-                            message.optInt("status"), message.optInt("hops", -1), message.optInt("heardByCount")
+                            message.optInt("status"), message.optInt("hops", -1), message.optInt("heardByCount"),
+                            message.optLong("attemptId"), message.optLong("attemptLink")
                         ))
                     }
                 }

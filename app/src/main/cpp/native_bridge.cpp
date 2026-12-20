@@ -32,6 +32,7 @@ struct NativeSession {
     std::mutex eventMutex;
     std::deque<std::string> events;
     uint64_t radioSession = 0;
+    uint64_t nextMessageAttempt = 0;
     uint64_t receptionSequence = 0; // per link; distinct from the payload-derived packet ID
     struct HeardPacketRecord { st::HeardPkt packet; int64_t receivedAt = 0; uint64_t radioSession = 0; uint64_t receptionSequence = 0; };
     std::mutex heardMutex;
@@ -325,7 +326,16 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSendText(JNIEnv *env, job
     if (!s || !convId || !message) return JNI_FALSE;
     const std::string id = fromJString(env, convId);
     const std::string txt = fromJString(env, message);
+    // Reject rather than silently truncate a message at the upstream 150-byte limit.
+    if (txt.empty() || txt.size() > 150 || txt.find('\0') != std::string::npos) return JNI_FALSE;
     const bool ok = s->companion.sendText(id, txt);
+    if (ok) {
+        if (auto *conversation = s->companion.conv(id); conversation && !conversation->msgs.empty()) {
+            auto &sent = conversation->msgs.back();
+            sent.clientAttemptId = ++s->nextMessageAttempt;
+            sent.clientAttemptLink = s->radioSession;
+        }
+    }
     return ok ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -445,7 +455,9 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
               << ",\"mine\":" << (m.mine ? "true" : "false")
               << ",\"status\":" << static_cast<int>(m.status)
               << ",\"hops\":" << m.hops
-              << ",\"heardByCount\":" << m.heard.size() << '}';
+              << ",\"heardByCount\":" << m.heard.size()
+              << ",\"attemptId\":" << m.clientAttemptId
+              << ",\"attemptLink\":" << m.clientAttemptLink << '}';
         }
         o << "]}";
     }

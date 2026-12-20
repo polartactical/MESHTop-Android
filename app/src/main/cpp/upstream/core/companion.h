@@ -76,6 +76,9 @@ struct RMsg {
   std::vector<Repeat> heard;    // repeaters your radio heard re-sending it (channel messages you sent)
   std::vector<RxPath> paths;    // someone else's message: every copy your radio heard, and the route each took
   uint32_t pkt = 0;             // direct message: id of the packet it came in (to attach later copies)
+  // Android bridge-local send provenance; not serialized over the radio or stored in chat history.
+  uint64_t clientAttemptId = 0;
+  uint64_t clientAttemptLink = 0;
 };
 
 struct Conv {
