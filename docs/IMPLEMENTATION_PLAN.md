@@ -52,8 +52,10 @@
 - PR #29: local packet activity analytics in FEED; user reported functions working, full one-hour observation remains to be confirmed.
 - PR #30: persistent app-private SQLite traffic archive; separate Live session/Saved history views, 24-hour, 7-day and 30-day windows, configurable age and row caps, confirmed clear, CSV streaming and background IO queue. Merged; sustained observation/retention acceptance pending.
 - PR #31: centralized application settings (shared map options, display, manual connection confirmation, existing basemap/watch/retention preferences, diagnostics and non-destructive reset). User confirmed initial functional acceptance and merged.
-- PR #32: messaging improvements; Unicode emoji picker, validated 150-byte composer, per-link drafts, delivery/relay details, copy/insert actions and explicit current-link retry. Device acceptance pending.
-- Next planned: PR #33 persistent conversation history reliability.
+- PR #32: messaging improvements; Unicode emoji picker, validated 150-byte composer, per-link drafts, delivery/relay details, copy/insert actions and explicit current-link retry. Merged; user reported most features working.
+- PR #33: explicit direct-message share of the connected radio's reported location into a reviewed draft; compact advert dialog with pinned direct/flood actions. Device acceptance pending.
+- Next planned: PR #34 named map favorite groups, with existing favorites preserved, multi-group membership, local management and group filters in the map overlay.
+- PR #35: persistent conversation history reliability, including radio-identity isolation, synchronization deduplication, unread/delivery state, drafts and confirmed per-conversation clearing.
 
 ## Deferred
 - Persistent chat history debugging remains on the backburner; the 0.3.1 persistence implementation is not considered fully working.

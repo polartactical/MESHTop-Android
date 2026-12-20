@@ -448,9 +448,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Queues a single manual self advert using the radio's current settings. */
-    fun sendAdvert(flood: Boolean): Boolean = synchronized(nativeLock) {
-        if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected" ||
-            _snapshot.value.advertState == AdvertSendState.PENDING) return@synchronized false
+    fun sendAdvert(flood: Boolean, expectedLink: Long, expectedSelfKey: String): Boolean = synchronized(nativeLock) {
+        if (nativeClosed || !linkReady) return@synchronized false
+        val live = readLiveSnapshotLocked()
+        if (live.stateName != "Connected" || live.radioSession != expectedLink ||
+            live.selfKey != expectedSelfKey || live.advertState == AdvertSendState.PENDING) return@synchronized false
         val queued = NativeMeshCore.nativeSendAdvert(nativeHandle, flood)
         publishSnapshotLocked(readLiveSnapshotLocked())
         queued
