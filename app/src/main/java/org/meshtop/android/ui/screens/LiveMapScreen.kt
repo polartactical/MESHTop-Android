@@ -1,6 +1,7 @@
 package org.meshtop.android.ui.screens
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
@@ -157,11 +158,16 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
     val favoritePrefs = remember(context) {
         context.getSharedPreferences("meshtop_map_favorites", Context.MODE_PRIVATE)
     }
-    var favoriteOverrides by remember(favoritePrefs) {
-        mutableStateOf(favoritePrefs.all.mapNotNull { (key, value) ->
-            (value as? Boolean)?.let { key to it }
-        }.toMap())
+    val favoriteStore = remember(favoritePrefs) { FavoriteGroupStore(favoritePrefs) }
+    var favoriteState by remember(favoriteStore) { mutableStateOf(favoriteStore.read()) }
+    fun refreshFavorites() { favoriteState = favoriteStore.read() }
+    DisposableEffect(favoritePrefs, favoriteStore) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> refreshFavorites() }
+        favoritePrefs.registerOnSharedPreferenceChangeListener(listener)
+        refreshFavorites()
+        onDispose { favoritePrefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
+    val favoriteOverrides = favoriteState.overrides
     val preferences by settings.state.collectAsState()
     // Debug simulation changes are transient and cannot overwrite live map preferences.
     var simulation by remember { mutableStateOf(false) }
@@ -174,12 +180,30 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
     val showRepeaters = mapOptions.repeaters
     val showRooms = mapOptions.rooms
     val favoritesOnly = mapOptions.favoritesOnly
+    val favoriteGroups = favoriteState.groups
+    val existingGroupIds = remember(favoriteGroups) { favoriteGroups.map { it.id }.toSet() }
+    val selectedGroupIds = if (simulation || favoriteState.error != null) emptySet()
+        else mapOptions.favoriteGroupIds.intersect(existingGroupIds)
+    val groupMembers = remember(favoriteGroups, selectedGroupIds) { favoriteGroupMemberFilter(favoriteGroups, selectedGroupIds) }
+    // Deleting a group cannot leave behind a hidden active filter. Do not
+    // discard saved selections if group storage failed to load.
+    LaunchedEffect(existingGroupIds, preferences.map.favoriteGroupIds, favoriteState.error, simulation) {
+        if (!simulation && favoriteState.error == null) {
+            val valid = preferences.map.favoriteGroupIds.intersect(existingGroupIds)
+            if (valid != preferences.map.favoriteGroupIds) settings.updateMap {
+                it.copy(favoriteGroupIds = it.favoriteGroupIds.intersect(existingGroupIds))
+            }
+        }
+    }
     val showNames = mapOptions.labels
     val showLegend = mapOptions.legend
     val routesEnabled = mapOptions.routes
     val routeKindMask = mapOptions.routeKindMask
     val showDiagnostics = mapOptions.diagnostics
     var selectedKey by remember { mutableStateOf<String?>(null) }
+    var groupsOpen by remember { mutableStateOf(false) }
+    var groupNodeKey by remember { mutableStateOf<String?>(null) }
+    var unfavoriteKey by remember { mutableStateOf<String?>(null) }
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     var storageOpen by rememberSaveable { mutableStateOf(false) }
     var routeOptionsOpen by rememberSaveable { mutableStateOf(false) }
@@ -261,7 +285,7 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
         // The receiver is an explicit separate marker, not a contact or saved node.
         displayed.filterNot { it.key == receiverMarker?.key } + listOfNotNull(receiverMarker)
     }
-    val visibleNodes = remember(mapNodes, showNodes, showRepeaters, showRooms, favoritesOnly) {
+    val visibleNodes = remember(mapNodes, showNodes, showRepeaters, showRooms, favoritesOnly, groupMembers) {
         mapNodes.filter { node ->
             val roleEnabled = when (node.role) {
                 NodeRole.NODE, NodeRole.UNKNOWN -> showNodes
@@ -269,7 +293,8 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
                 NodeRole.ROOM -> showRooms
                 NodeRole.RECEIVER -> true
             }
-            node.role == NodeRole.RECEIVER || (roleEnabled && (!favoritesOnly || node.favorite))
+            node.role == NodeRole.RECEIVER || (roleEnabled && (!favoritesOnly || node.favorite) &&
+                (groupMembers == null || node.key in groupMembers))
         }
     }
     val result = remember(simulation, sessionPackets, routeLocations, knownKeys, liveReceiver,
@@ -318,6 +343,9 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
         }
         simulation = !simulation
         selectedKey = null
+        groupNodeKey = null
+        unfavoriteKey = null
+        groupsOpen = false
         activityKey = null
         forgetKey = null
         searchOpen = false
@@ -577,6 +605,13 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
                 if (basemapFallback != null) {
                     Text("Radio-only fallback · Map options", color = Color(0xFFFFB4AB), fontSize = 10.sp)
                 }
+                if (selectedGroupIds.isNotEmpty()) {
+                    Text(if (visibleNodes.none { it.role != NodeRole.RECEIVER }) "No contact markers match group filters"
+                        else "${selectedGroupIds.size} favorite group filter(s)", color = MapTeal, fontSize = 10.sp)
+                }
+                if (!simulation && favoriteState.error != null) {
+                    Text("Favorite groups unavailable · Filters", color = Color(0xFFFFB4AB), fontSize = 10.sp)
+                }
                 if (!simulation && archive.error != null) {
                     Text("Stored nodes error · Tools", color = Color(0xFFFFB4AB), fontSize = 10.sp)
                 }
@@ -647,6 +682,32 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
                     MapFilter("Repeaters", NodeRole.REPEATER.glyph, NodeRole.REPEATER.color, showRepeaters) { updateOptions { it.copy(repeaters = !it.repeaters) } }
                     MapFilter("Room servers", NodeRole.ROOM.glyph, NodeRole.ROOM.color, showRooms) { updateOptions { it.copy(rooms = !it.rooms) } }
                     MapFilter("Favorites only", "★", FAVORITE_COLOR, favoritesOnly) { updateOptions { it.copy(favoritesOnly = !it.favoritesOnly) } }
+                    if (!simulation) {
+                        HorizontalDivider(color = MapMuted.copy(alpha = 0.25f))
+                        Text("Favorite groups", color = MapTeal, fontSize = 12.sp)
+                        TextButton(onClick = {
+                            menuExpanded = false
+                            groupNodeKey = null
+                            groupsOpen = true
+                        }, modifier = Modifier.fillMaxWidth()) { Text("Manage groups", color = MapTeal) }
+                        favoriteState.error?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 11.sp) }
+                        if (favoriteGroups.isNotEmpty()) {
+                            Text(if (selectedGroupIds.isEmpty()) "No group restriction" else "Showing any selected group",
+                                color = MapMuted, fontSize = 11.sp)
+                            if (selectedGroupIds.isNotEmpty()) {
+                                TextButton(onClick = { updateOptions { it.copy(favoriteGroupIds = emptySet()) } },
+                                    modifier = Modifier.fillMaxWidth()) { Text("Clear group filters", color = MapTeal) }
+                            }
+                            for (group in favoriteGroups) {
+                                MapFilter("${group.name} (${group.members.size})", "★", FAVORITE_COLOR, group.id in selectedGroupIds) {
+                                    updateOptions { options ->
+                                        val current = options.favoriteGroupIds.intersect(existingGroupIds)
+                                        options.copy(favoriteGroupIds = if (group.id in current) current - group.id else current + group.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Text("Receiver stays visible when its location is available.", color = MapMuted, fontSize = 11.sp)
                     Text("${visibleNodes.size} of ${mapNodes.size} markers visible", color = MapMuted, fontSize = 11.sp)
                 }
@@ -808,7 +869,7 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("${archive.nodes.size} saved locations · ${archive.signalHistory.values.sumOf { it.size }} signal samples.")
                     Text(
-                        "Clearing deletes saved locations and signal history. Nodes currently reported by the connected radio remain on the map. New or changed observations can be saved again. Map favorites and chat history are kept.",
+                        "Clearing deletes saved locations and signal history. Nodes currently reported by the connected radio remain on the map. New or changed observations can be saved again. Map favorites, favorite groups and chat history are kept.",
                         color = MapMuted, fontSize = 12.sp
                     )
                     if (archive.loading || archive.clearing) {
@@ -854,12 +915,59 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
     LaunchedEffect(nodes, selectedKey) {
         if (selectedKey != null && nodes.none { it.key == selectedKey }) selectedKey = null
     }
-    LaunchedEffect(nodes, activityKey, forgetKey) {
+    LaunchedEffect(nodes, activityKey, forgetKey, groupNodeKey, unfavoriteKey) {
         if (activityKey != null && nodes.none { it.key == activityKey }) activityKey = null
         if (forgetKey != null && nodes.none { it.key == forgetKey }) forgetKey = null
+        if (groupNodeKey != null && nodes.none { it.key == groupNodeKey }) groupNodeKey = null
+        if (unfavoriteKey != null && nodes.none { it.key == unfavoriteKey }) unfavoriteKey = null
+    }
+    if (groupsOpen && !simulation) {
+        val nodeNames = remember(nodes, snapshot.contacts) {
+            snapshot.contacts.mapNotNull { contact ->
+                watchKey(contact.key)?.let { it to contact.name }
+            }.toMap() + nodes.associate { it.key to it.name }
+        }
+        FavoriteGroupsDialog(favoriteState, nodeNames, favoriteStore, ::refreshFavorites,
+            onDismiss = { groupsOpen = false })
+    }
+    nodes.firstOrNull { !simulation && !groupsOpen && it.key == groupNodeKey }?.let { node ->
+        NodeFavoriteGroupsDialog(
+            nodeKey = node.key,
+            nodeName = node.name,
+            state = favoriteState,
+            onSave = { ids ->
+                val saved = favoriteStore.setMembership(node.key, ids)
+                if (saved) {
+                    refreshFavorites()
+                    groupNodeKey = null
+                    selectedKey = node.key
+                }
+                saved
+            },
+            onManage = { groupsOpen = true },
+            onDismiss = { groupNodeKey = null; selectedKey = node.key }
+        )
+    }
+    nodes.firstOrNull { !simulation && it.key == unfavoriteKey }?.let { node ->
+        val memberCount = favoriteGroups.count { node.key in it.members }
+        AlertDialog(
+            onDismissRequest = { unfavoriteKey = null; selectedKey = node.key },
+            containerColor = Color(0xFF192328),
+            titleContentColor = Color.White,
+            textContentColor = Color.White,
+            title = { Text("Remove favorite?") },
+            text = { Text("Remove ${node.name}'s favorite star and membership in $memberCount group(s)? The node and groups themselves are kept.") },
+            confirmButton = { TextButton(onClick = {
+                if (favoriteStore.setFavorite(node.key, false)) refreshFavorites()
+                else Toast.makeText(context, "Could not remove favorite.", Toast.LENGTH_SHORT).show()
+                unfavoriteKey = null
+            }) { Text("Remove", color = Color(0xFFFFB4AB)) } },
+            dismissButton = { TextButton(onClick = { unfavoriteKey = null; selectedKey = node.key }) { Text("Cancel", color = MapTeal) } }
+        )
     }
     nodes.firstOrNull { !simulation && it.key == selectedKey }?.let { node ->
         val latestSignal = archive.signalHistory[node.key]?.firstOrNull()
+        val nodeGroups = favoriteGroups.filter { node.key in it.members }
         AlertDialog(
             onDismissRequest = { selectedKey = null },
             containerColor = Color(0xFF192328),
@@ -870,6 +978,15 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(node.role.title + if (node.favorite) " · ★ Favorite" else "")
+                    if (watchKey(node.key) != null) {
+                        TextButton(enabled = favoriteState.error == null, onClick = {
+                            selectedKey = null
+                            groupNodeKey = node.key
+                        }) { Text("Favorite groups (${nodeGroups.size})", color = MapTeal) }
+                        if (nodeGroups.isNotEmpty()) Text(nodeGroups.joinToString { it.name }, color = MapMuted,
+                            fontSize = 11.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
+                    favoriteState.error?.let { Text(it, color = Color(0xFFFFB4AB), fontSize = 11.sp) }
                     Text("Coordinates: ${"%.5f".format(node.latitude)}, ${"%.5f".format(node.longitude)}")
                     Text("Public key: ${node.key.take(12)}${if (node.key.length > 12) "…" else ""}")
                     Text(if (node.cached) "Cached · last known location" else "Current radio location", color = MapMuted)
@@ -901,11 +1018,15 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val favorite = !node.favorite
-                    favoritePrefs.edit().putBoolean(node.key, favorite).apply()
-                    favoriteOverrides = favoriteOverrides + (node.key to favorite)
-                    selectedKey = null
+                TextButton(enabled = favoriteState.error == null, onClick = {
+                    if (node.favorite && nodeGroups.isNotEmpty()) {
+                        selectedKey = null
+                        unfavoriteKey = node.key
+                    } else {
+                        if (favoriteStore.setFavorite(node.key, !node.favorite)) refreshFavorites()
+                        else Toast.makeText(context, "Could not change favorite.", Toast.LENGTH_SHORT).show()
+                        selectedKey = null
+                    }
                 }) {
                     Text(if (node.favorite) "Remove favorite" else "Add favorite", color = MapTeal)
                 }
@@ -928,7 +1049,7 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
             title = { Text("Forget cached node?") },
             text = {
                 Text("Remove ${node.name}'s saved location and signal history from this device? " +
-                    "This does not remove a radio contact or the local favorite preference. " +
+                    "This does not remove a radio contact, favorite star or favorite group memberships. " +
                     "A new valid advert can rediscover the node.")
             },
             confirmButton = {

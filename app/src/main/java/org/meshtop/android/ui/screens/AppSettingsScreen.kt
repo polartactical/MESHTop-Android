@@ -90,6 +90,12 @@ internal fun AppSettingsScreen(
                     SettingToggle("Repeaters", map.repeaters) { checked -> settings.updateMap { it.copy(repeaters = checked) } }
                     SettingToggle("Room servers", map.rooms) { checked -> settings.updateMap { it.copy(rooms = checked) } }
                     SettingToggle("Favorites only", map.favoritesOnly) { checked -> settings.updateMap { it.copy(favoritesOnly = checked) } }
+                    if (map.favoriteGroupIds.isNotEmpty()) {
+                        TextButton(onClick = { settings.updateMap { it.copy(favoriteGroupIds = emptySet()) } }) {
+                            Text("Clear favorite group filters (${map.favoriteGroupIds.size})", color = SettingsTeal)
+                        }
+                    }
+                    Text("Manage and select named favorite groups in MAP → Filters.", color = SettingsMuted, fontSize = 11.sp)
                     SettingToggle("Node labels", map.labels) { checked -> settings.updateMap { it.copy(labels = checked) } }
                     SettingToggle("Packet routes", map.routes) { checked -> settings.updateMap { it.copy(routes = checked) } }
                     Text("Route categories", color = SettingsTeal, fontSize = 12.sp, fontWeight = FontWeight.Medium)

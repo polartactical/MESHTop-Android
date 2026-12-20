@@ -17,7 +17,8 @@ internal data class MapDisplayPreferences(
     val routes: Boolean = true,
     val routeKindMask: Int = ALL_ROUTE_KINDS_MASK,
     val legend: Boolean = false,
-    val diagnostics: Boolean = false
+    val diagnostics: Boolean = false,
+    val favoriteGroupIds: Set<String> = emptySet()
 )
 
 internal data class AppPreferences(
@@ -42,7 +43,8 @@ internal fun readAppPreferences(values: Map<String, *>): AppPreferences {
             routes = bool("show_routes", true),
             routeKindMask = (values["route_kind_mask"] as? Int ?: ALL_ROUTE_KINDS_MASK) and ALL_ROUTE_KINDS_MASK,
             legend = bool("show_legend", false),
-            diagnostics = bool("show_map_diagnostics", false)
+            diagnostics = bool("show_map_diagnostics", false),
+            favoriteGroupIds = normalizedGroupFilter(values["favorite_group_ids"])
         ),
         compactHeader = bool("compact_header", false),
         keepScreenAwake = bool("keep_screen_awake", false),
@@ -62,6 +64,7 @@ internal fun preferenceValues(value: AppPreferences): Map<String, Any> = linkedM
     "route_kind_mask" to (value.map.routeKindMask and ALL_ROUTE_KINDS_MASK),
     "show_legend" to value.map.legend,
     "show_map_diagnostics" to value.map.diagnostics,
+    "favorite_group_ids" to normalizedGroupFilter(value.map.favoriteGroupIds),
     "compact_header" to value.compactHeader,
     "keep_screen_awake" to value.keepScreenAwake,
     "confirm_connection_actions" to value.confirmConnectionActions,
@@ -83,13 +86,17 @@ internal class AppSettingsViewModel(app: Application) : AndroidViewModel(app) {
     fun update(change: (AppPreferences) -> AppPreferences) {
         val previous = _state.value
         val next = change(previous)
-        val normalized = next.copy(map = next.map.copy(routeKindMask = next.map.routeKindMask and ALL_ROUTE_KINDS_MASK))
+        val normalized = next.copy(map = next.map.copy(
+            routeKindMask = next.map.routeKindMask and ALL_ROUTE_KINDS_MASK,
+            favoriteGroupIds = normalizedGroupFilter(next.map.favoriteGroupIds)
+        ))
         if (normalized == previous) return
         val editor = prefs.edit()
         for ((key, value) in preferenceValues(normalized)) {
             when (value) {
                 is Boolean -> editor.putBoolean(key, value)
                 is Int -> editor.putInt(key, value)
+                is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
             }
         }
         editor.apply()

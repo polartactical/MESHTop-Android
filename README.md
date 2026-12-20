@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-33 (direct-message location sharing and compact advert controls).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-34 (named map favorite groups).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -100,6 +100,14 @@ A failed outgoing attempt can be explicitly retried once on the same radio link 
 In a direct conversation, use the location-pin button when the connected companion reports a valid self location. The preview identifies the recipient and the radio's coordinates (rounded to four decimal places). Insert appends a plain-text location line to the draft without replacing its existing contents; the regular 150-byte limit applies. Press Send separately after reviewing the text. No phone GPS, background collection, internet request, radio setting change or automatic transmission is introduced. The reported position may be configured rather than current; a disconnect, missing position or invalid coordinates disable the action. Channel conversations do not show the shortcut. Sent coordinates are ordinary message content and may be retained by local chat history and the recipient.
 
 The MESH advert dialog has concise direct/flood explanations, with Direct, Flood and Cancel in the dialog's action area instead of its scrollable body. The radio still uses its configured identity and location-sharing settings. Confirmation is discarded when the link changes; queuing also checks the expected link/identity. No change to the advert wire command or status reporting.
+
+## Named favorite groups (0.4.0-34)
+
+MAP → Filters → Manage groups creates, renames, edits and deletes locally named groups. Tap a located node's marker and choose Favorite groups to assign it to one or several groups. Group membership uses the complete public key, not node name or abbreviated key. Joining any group adds the existing green favorite/star; removing group memberships or deleting a group does not remove the regular favorite star. Removing a regular favorite that belongs to groups asks for confirmation and removes its memberships as well. Groups can contain members whose coordinates are currently unavailable; edit a group to remove those members without needing a marker. Existing ungrouped and radio-inherited favorites are unchanged.
+
+Tap group filters in the floating MAP Filters menu: selected groups are combined as a union, then intersected with node-role filters and Favorites only. Clear group filters restores the normal map view. The receiving-radio marker and packet routes remain independent; labels, search and Fit visible nodes use the filtered markers. Group selections persist with map display preferences and can also be cleared in Settings. Deleting a selected group removes its selection. Reset app preferences clears selections, not groups or memberships. Debug simulation neither uses nor changes favorite groups.
+
+Groups and memberships are saved on-device (up to 32 groups, 4,096 memberships total) alongside the existing favorite overrides. No radio commands, internet requests, or changes to saved node coordinates, watches or chat history are introduced. Forgetting cached locations or clearing stored map nodes keeps memberships, just as it keeps regular favorites; rediscovered members retain their groups. Unreadable group data is protected from edits.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

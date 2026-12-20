@@ -17,6 +17,7 @@ class AppSettingsTest {
         assertEquals(ALL_ROUTE_KINDS_MASK, p.map.routeKindMask)
         assertFalse(p.map.legend)
         assertFalse(p.map.diagnostics)
+        assertTrue(p.map.favoriteGroupIds.isEmpty())
         assertFalse(p.compactHeader)
         assertFalse(p.keepScreenAwake)
         assertFalse(p.confirmConnectionActions)
@@ -36,7 +37,8 @@ class AppSettingsTest {
         val p = AppPreferences(
             map = MapDisplayPreferences(nodes = false, repeaters = false, rooms = false,
                 favoritesOnly = true, labels = true, routes = false,
-                routeKindMask = 1 shl RouteKind.TRACE.ordinal, legend = true, diagnostics = true),
+                routeKindMask = 1 shl RouteKind.TRACE.ordinal, legend = true, diagnostics = true,
+                favoriteGroupIds = setOf("11111111-1111-4111-8111-111111111111")),
             compactHeader = true,
             keepScreenAwake = true,
             confirmConnectionActions = true,
