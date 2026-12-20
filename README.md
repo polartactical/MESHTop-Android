@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-31 (centralized application settings).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-32 (messaging improvements).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -86,6 +86,14 @@ Open the gear in the normal app header, the Settings rail item when the header i
 - **Diagnostics:** choose whether map diagnostics are expanded in Tools and recent native events shown in STATUS. These are display-only controls; diagnostic collection and exports are unchanged.
 
 The app preferences reuse the existing map-options file and migrate the existing label preference without resetting it. Basemap selection, watch threshold and retention are still owned by their existing settings/storage implementations. Reset app preferences needs confirmation and resets display and manual connection-confirmation options only; it does not change the selected basemap, watch threshold, retention or delete stored nodes, watchlists, messages, saved traffic or map packs.
+
+## Messaging improvements (0.4.0-32)
+
+MESH conversations have an integrated emoji picker, a UTF-8 byte counter for the trimmed payload, and an explicit send limit of 150 bytes matching the bundled companion client. Over-limit, malformed Unicode and embedded NUL text cannot be queued; the draft remains editable instead of silently truncating it. The radio may still reject a request. Emoji and pasted text can be inserted at the composer selection. Drafts stay in memory while switching conversations/tabs on the same radio link (up to 64 drafts); returning after a new link or process restart does not reuse drafts from an earlier link. The compact conversation layout supports landscape and the keyboard; Jump to latest is available when reading older messages.
+
+Tap or long-press a bubble for message details, copy text or insert it into the draft. Status distinguishes queued/sending, radio accepted, direct acknowledgment, failed/uncertain, no delivery receipt and unknown status. Channel relay evidence is separate from recipient delivery. Historical status is not a guarantee that a new transmission will succeed.
+
+A failed outgoing attempt can be explicitly retried once on the same radio link if its native attempt ID and status still match. Retry asks for confirmation, may cause a duplicate if the original was transmitted, and queues a new message, leaving the original status untouched. Missing receipts never trigger a retry. Retrying earlier-link/cached messages is intentionally not enabled; insert text into a draft, verify the current destination, and send manually if appropriate. Attempt IDs are runtime metadata only, not wire data or stored in the SQLite chat history. Persistent conversation history repair remains deferred to PR #33.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

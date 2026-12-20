@@ -41,8 +41,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
 import org.meshtop.android.ble.NearbyRadio
 import org.meshtop.android.ui.screens.RadioViewModel
-import org.meshtop.android.ui.screens.RadioConversation
-import org.meshtop.android.ui.screens.RadioMessage
+import org.meshtop.android.ui.screens.MessageConversationScreen
 import org.meshtop.android.ui.screens.RadioContact
 import org.meshtop.android.ui.screens.RadioSnapshot
 import org.meshtop.android.ui.screens.AdvertSendState
@@ -436,11 +435,11 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
     if (selectedContactKey != null && selectedContact == null) selectedContactKey = null
 
     if (selectedConversation != null) {
-        ConversationScreen(
+        MessageConversationScreen(
             conversation = selectedConversation,
-            connected = snapshot.stateName == "Connected",
-            onBack = { selectedConversationId = null },
-            onSend = { message -> vm.sendText(selectedConversation.id, message) }
+            snapshot = snapshot,
+            vm = vm,
+            onBack = { selectedConversationId = null }
         )
         return
     }
@@ -747,113 +746,6 @@ private fun ContactDetailsScreen(
             },
             dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } }
         )
-    }
-}
-
-@Composable
-private fun ConversationScreen(
-    conversation: RadioConversation,
-    connected: Boolean,
-    onBack: () -> Unit,
-    onSend: (String) -> Boolean
-) {
-    var draft by rememberSaveable(conversation.id) { mutableStateOf("") }
-    var sendError by remember(conversation.id) { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    LaunchedEffect(conversation.id, conversation.messages.size) {
-        if (conversation.messages.isNotEmpty()) listState.animateScrollToItem(conversation.messages.lastIndex)
-    }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = Teal) }
-            Column(Modifier.weight(1f)) {
-                Text(conversation.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text(if (conversation.isChannel) "CHANNEL · SLOT ${conversation.id.removePrefix("c:")}" else "DIRECT MESSAGE", color = Muted, fontSize = 9.sp, letterSpacing = 1.sp)
-            }
-            Text("${conversation.messages.size}", color = Muted, fontSize = 10.sp)
-        }
-        HorizontalDivider(color = Panel)
-        if (conversation.messages.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("No messages in this conversation yet.", color = Muted, fontSize = 13.sp)
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                state = listState,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 6.dp)
-            ) {
-                items(conversation.messages) { message -> MessageBubble(message, conversation.isChannel) }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { if (it.length <= 300) { draft = it; sendError = false } },
-                modifier = Modifier.weight(1f),
-                enabled = connected,
-                placeholder = { Text(if (connected) "Message (150 UTF-8 bytes max)" else "Connect to the radio to send") },
-                maxLines = 3,
-                shape = RoundedCornerShape(14.dp)
-            )
-            IconButton(
-                enabled = connected && draft.isNotBlank(),
-                onClick = {
-                    if (onSend(draft.trim())) {
-                        draft = ""
-                        sendError = false
-                    } else sendError = true
-                }
-            ) {
-                Icon(Icons.Default.Send, "Send message", tint = if (connected && draft.isNotBlank()) Teal else Muted)
-            }
-        }
-        if (sendError) {
-            Text("Could not queue message. Check the radio connection and contact, then try Reconnect in MESH.", color = Amber, fontSize = 11.sp)
-        }
-        // Avoid crowding the message list in landscape or when the keyboard is open.
-        Text(if (conversation.isChannel) "Channel: no individual delivery receipt."
-            else "Delivery confirmed only by a radio receipt.", color = Muted, fontSize = 9.sp)
-    }
-}
-
-@Composable
-private fun MessageBubble(message: RadioMessage, isChannel: Boolean) {
-    val time = remember(message.timestamp) {
-        if (message.timestamp > 0) DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(message.timestamp)) else ""
-    }
-    val status = when (message.status) {
-        1 -> "Sending"
-        2 -> "Sent"
-        3 -> "Delivered"
-        4 -> "Failed"
-        5 -> "No delivery receipt"
-        else -> if (message.mine) "Sent" else ""
-    }
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = if (message.mine) Arrangement.End else Arrangement.Start
-    ) {
-        Surface(
-            color = if (message.mine) Color(0xFF16483F) else Panel,
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.widthIn(max = 320.dp)
-        ) {
-            Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (!message.mine) Text(message.who, color = Teal, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                Text(message.text, color = Color.White, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(time, color = Muted, fontSize = 9.sp)
-                    if (message.mine && isChannel && message.heardByCount > 0) {
-                        Text("Relayed by ${message.heardByCount} repeater(s)", color = Teal, fontSize = 9.sp)
-                    } else if (status.isNotBlank()) {
-                        Text(status, color = if (message.status == 4 || message.status == 5) Amber else Teal, fontSize = 9.sp)
-                    }
-                    if (message.hops >= 0 && !message.mine) Text("${message.hops} hops", color = Muted, fontSize = 9.sp)
-                }
-            }
-        }
     }
 }
 
