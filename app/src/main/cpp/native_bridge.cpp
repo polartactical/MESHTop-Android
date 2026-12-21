@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "upstream/core/companion.h"
+#include "upstream/core/sha256.h"
 
 // The upstream PStr allocator uses PSRAM on the embedded panel and malloc in its simulator.
 // Android uses the normal native heap.
@@ -33,6 +34,7 @@ struct NativeSession {
     std::deque<std::string> events;
     uint64_t radioSession = 0;
     uint64_t nextMessageAttempt = 0;
+    std::string historySalt;
     uint64_t receptionSequence = 0; // per link; distinct from the payload-derived packet ID
     struct HeardPacketRecord { st::HeardPkt packet; int64_t receivedAt = 0; uint64_t radioSession = 0; uint64_t receptionSequence = 0; };
     std::mutex heardMutex;
@@ -45,7 +47,7 @@ struct NativeSession {
         while (events.size() > 120) events.pop_front();
     }
 
-    NativeSession() {
+    explicit NativeSession(std::string salt) : historySalt(std::move(salt)) {
         companion.nowMs = [] {
             return (int64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count();
@@ -215,8 +217,8 @@ std::string fromJString(JNIEnv *env, jstring value) {
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_org_meshtop_android_meshcore_NativeMeshCore_nativeCreate(JNIEnv *, jobject) {
-    return reinterpret_cast<jlong>(new NativeSession());
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeCreate(JNIEnv *env, jobject, jstring historySalt) {
+    return reinterpret_cast<jlong>(new NativeSession(fromJString(env, historySalt)));
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -240,6 +242,9 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeConnected(JNIEnv *env, jo
         std::lock_guard<std::mutex> lock(s->queueMutex);
         s->outgoing.clear(); // Never send a frame queued by the previous connection.
     }
+    // Android keeps verified per-radio history separately. Start a fresh native
+    // transcript for each link rather than exposing the previous radio's chats.
+    s->companion.convs.clear();
     s->companion.connected();
     s->recordEvent("SESSION startup; state=" + std::string(st::radioStateName(s->companion.state)));
 }
@@ -436,14 +441,25 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
     for (size_t i = 0; i < c.channels.size(); ++i) {
         const auto &v = c.channels[i];
         if (i) o.put(',');
+        // A locally salted, opaque channel configuration token. Never expose
+        // the channel secret or the private app salt to Kotlin or diagnostics.
+        std::string input = s->historySalt;
+        input.append(reinterpret_cast<const char *>(v.secret), sizeof(v.secret));
+        uint8_t digest[32];
+        st::sha256(reinterpret_cast<const uint8_t *>(input.data()), input.size(), digest);
+        std::ostringstream token;
+        token << std::hex << std::setfill('0');
+        for (uint8_t byte : digest) token << std::setw(2) << static_cast<unsigned>(byte);
         o << "{\"index\":" << v.idx << ",\"name\":" << jsonQuote(v.name)
-          << ",\"kind\":" << static_cast<int>(v.kind) << '}';
+          << ",\"kind\":" << static_cast<int>(v.kind)
+          << ",\"historyToken\":" << jsonQuote(s->historySalt.empty() ? "" : token.str()) << '}';
     }
     o << "],\"conversations\":[";
     for (size_t i = 0; i < c.convs.size(); ++i) {
         const auto &v = c.convs[i];
         if (i) o.put(',');
         o << "{\"id\":" << jsonQuote(v.id) << ",\"title\":" << jsonQuote(v.title)
+          << ",\"peerKey\":" << jsonQuote(v.key)
           << ",\"channel\":" << (v.isChannel ? "true" : "false") << ",\"unread\":" << v.unread
           << ",\"messageCount\":" << v.msgs.size() << ",\"messages\":[";
         for (size_t j = 0; j < v.msgs.size(); ++j) {
@@ -457,7 +473,10 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
               << ",\"hops\":" << m.hops
               << ",\"heardByCount\":" << m.heard.size()
               << ",\"attemptId\":" << m.clientAttemptId
-              << ",\"attemptLink\":" << m.clientAttemptLink << '}';
+              << ",\"attemptLink\":" << m.clientAttemptLink
+              << ",\"sentTimestamp\":" << m.sentTs
+              << ",\"nativeSequence\":" << m.clientMessageSequence
+              << ",\"senderIdentity\":" << jsonQuote(m.clientSenderIdentity) << '}';
         }
         o << "]}";
     }

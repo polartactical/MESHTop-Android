@@ -90,6 +90,12 @@ class ChatHistoryStore(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun legacyRadioKeys(): List<String> = readableDatabase.rawQuery(
+        "SELECT DISTINCT radio_key FROM conversations ORDER BY radio_key", null
+    ).use { rows ->
+        buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+    }
+
     fun loadLast(): List<RadioConversation> {
         val db = readableDatabase
         val radioKey = db.rawQuery("SELECT radio_key FROM recent_radio WHERE id=1", null).use { c ->

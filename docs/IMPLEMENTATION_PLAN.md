@@ -54,13 +54,13 @@
 - PR #31: centralized application settings (shared map options, display, manual connection confirmation, existing basemap/watch/retention preferences, diagnostics and non-destructive reset). User confirmed initial functional acceptance and merged.
 - PR #32: messaging improvements; Unicode emoji picker, validated 150-byte composer, per-link drafts, delivery/relay details, copy/insert actions and explicit current-link retry. Merged; user reported most features working.
 - PR #33: explicit direct-message share of the connected radio's reported location into a reviewed draft; compact advert dialog with pinned direct/flood actions. Tested and merged.
-- PR #34 (0.4.0-34): named map favorite groups, existing favorites preserved, multi-group membership, local management and persistent group filters in the map overlay. Device acceptance pending.
-- Next planned PR #35 (0.4.0-35): persistent conversation history reliability, including radio-identity isolation, synchronization deduplication, unread/delivery state, drafts and confirmed per-conversation clearing.
+- PR #34 (0.4.0-34): named map favorite groups, existing favorites preserved, multi-group membership, local management and persistent group filters in the map overlay. Merged.
+- PR #35 (0.4.0-35): verified public-key chat history, replay deduplication, persistent read/delivery/relay state, destination-scoped drafts, local clear with bounded replay suppression and isolated read-only legacy history. Device acceptance pending.
 - PR #36 starts 0.4.1-36: general MeshCore settings, separate from app settings. Read live radio capabilities/settings, then implement supported name, location/policy, time, regional radio presets and channel management with validation, explicit apply and result handling. Stage potentially disruptive changes behind confirmation and hardware testing.
 - PR #37 (0.4.1-37): continue landscape and accessibility improvements.
 
 ## Deferred
-- Persistent chat history debugging remains on the backburner; the 0.3.1 persistence implementation is not considered fully working.
+- Encrypted chat storage, export/backup, and explicitly reviewed legacy-history migration remain deferred. The old name-keyed archive remains browseable, not automatically merged.
 
 ## Remaining feature work
 - Extend messaging: emoji picker, attachments/binary messages, message retry, delivery details and richer contact/conversation actions.
@@ -79,7 +79,7 @@
 Release signing remains under the owner's control. Do not commit signing keys or passwords.
 
 
-## Local chat history (backburner)
-- MESHTop 0.3.1 stores conversation metadata and message transcripts in an app-private SQLite database keyed by radio identity. The feature is not currently considered reliable and is deferred for later debugging.
+## Local chat history
+- PR #35 replaces the unreliable name-keyed 0.3.1 store with a separate full-public-key SQLite archive and destination-scoped drafts. The old database is kept intact and accessible read-only. Verify radio switching, replay suppression, draft restoration and local history clearing with hardware before accepting the milestone.
 - The radio remains authoritative for live delivery status and remote receipt; locally cached history is not proof of delivery.
 - Channel messages do not expose a per-recipient delivery receipt. The companion can observe repeaters forwarding a channel message; that is relay evidence, not proof that a channel member received it.

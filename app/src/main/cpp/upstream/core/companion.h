@@ -79,6 +79,9 @@ struct RMsg {
   // Android bridge-local send provenance; not serialized over the radio or stored in chat history.
   uint64_t clientAttemptId = 0;
   uint64_t clientAttemptLink = 0;
+  // Local transcript identity, not radio wire data.
+  uint64_t clientMessageSequence = 0;
+  std::string clientSenderIdentity;
 };
 
 struct Conv {
@@ -334,13 +337,14 @@ class Companion {
     Kind kind;
     int arg = 0;             // channel index
     std::string convId;      // for sends
-    size_t msgIndex = 0;     // for sends
+    uint64_t msgSequence = 0; // stable local message identity for sends
     int64_t sentAt = 0;
     std::string okMsg, errMsg;  // toast text
     std::string key;            // contact key for login/status
     std::function<void()> onOk;
   };
   std::deque<Cmd> outbox_;
+  uint64_t nextClientMessageSequence_ = 0;
   bool dupWarned_ = false;  // duplicate channels already pointed out since connecting
   void markDuplicates();
   bool canAddChannel();  // the list is complete and no change is pending (toasts why not)
@@ -349,6 +353,7 @@ class Companion {
   int64_t lastBatt_ = 0, lastSync_ = 0;
   std::vector<RContact> pendingContacts_;
 
+  RMsg *queuedMessage(const Cmd &cmd);
   void queue(Cmd c);
   void simple(std::vector<uint8_t> bytes, const std::string &ok, const std::string &err, std::function<void()> onOk = nullptr);
   void pump();

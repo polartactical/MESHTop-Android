@@ -29,8 +29,11 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,20 +80,26 @@ internal fun MessageConversationScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val connected = snapshot.stateName == "Connected"
-    val key = DraftKey(snapshot.radioSession, snapshot.selfKey.ifBlank { snapshot.deviceName },
-        conversation.id, conversation.title)
-    var field by remember(key) {
-        val text = vm.readDraft(key)
+    val connected = snapshot.stateName == "Connected" && conversation.sendAvailable
+    val key = DraftKey(snapshot.radioSession, snapshot.historyRadioKey,
+        conversation.id, conversation.title, conversation.historyId)
+    var field by remember(snapshot.historyRadioKey, conversation.historyId) {
+        val text = conversation.draft
         mutableStateOf(TextFieldValue(text, TextRange(text.length)))
+    }
+    LaunchedEffect(snapshot.historyRadioKey, conversation.historyId, conversation.unread) {
+        if (conversation.unread > 0) vm.markRead(snapshot.historyRadioKey, conversation.historyId)
     }
     var error by remember(key) { mutableStateOf<String?>(null) }
     var emojiOpen by remember(key) { mutableStateOf(false) }
     var locationPreview by remember(key) { mutableStateOf<String?>(null) }
-    val locationMessage = radioLocationMessage(snapshot, conversation)
+    val locationMessage = if (connected) radioLocationMessage(snapshot, conversation) else null
+    var historyMenu by remember(key) { mutableStateOf(false) }
+    var confirmClear by remember(key) { mutableStateOf(false) }
     var actionMessage by remember(key) { mutableStateOf<RadioMessage?>(null) }
     var retryTarget by remember(key) { mutableStateOf<RadioMessage?>(null) }
     val retried by vm.retriedAttempts.collectAsState()
+    val historyStatus by vm.historyStatus.collectAsState()
     val validation = remember(field.text) { validateComposer(field.text) }
 
     fun changeField(value: TextFieldValue) {
@@ -98,8 +107,11 @@ internal fun MessageConversationScreen(
             error = "Draft is too large; enter a shorter section."
             return
         }
+        if (value.text != field.text && !vm.writeDraft(key, value.text)) {
+            error = "Could not save draft. Check the radio history or clear another draft."
+            return
+        }
         field = value
-        vm.writeDraft(key, value.text)
         error = null
     }
     fun insertText(text: String) {
@@ -138,7 +150,7 @@ internal fun MessageConversationScreen(
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         (if (conversation.isChannel) "CHANNEL · SLOT ${conversation.id.removePrefix("c:")}" else "DIRECT MESSAGE") +
-                            if (connected) "" else " · DISCONNECTED",
+                            if (connected) "" else " · SAVED / OFFLINE",
                         color = ChatMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -155,6 +167,18 @@ internal fun MessageConversationScreen(
                 if (showLatest) IconButton(onClick = {
                     scope.launch { if (conversation.messages.isNotEmpty()) listState.animateScrollToItem(conversation.messages.lastIndex) }
                 }) { Icon(Icons.Default.ArrowDownward, "Jump to latest message", tint = ChatTeal) }
+                Box {
+                    IconButton(onClick = { historyMenu = true }) {
+                        Icon(Icons.Default.MoreVert, "Conversation history options", tint = ChatTeal)
+                    }
+                    DropdownMenu(expanded = historyMenu, onDismissRequest = { historyMenu = false }) {
+                        DropdownMenuItem(
+                            text = { Text("Clear local history") },
+                            enabled = snapshot.historyCanClear && conversation.messages.isNotEmpty(),
+                            onClick = { historyMenu = false; confirmClear = true }
+                        )
+                    }
+                }
             }
             HorizontalDivider(color = ChatPanel)
             if (conversation.messages.isEmpty()) {
@@ -182,7 +206,7 @@ internal fun MessageConversationScreen(
                     value = field,
                     onValueChange = ::changeField,
                     modifier = Modifier.weight(1f),
-                    placeholder = { Text(if (connected) "Message" else "Draft (disconnected)") },
+                    placeholder = { Text(if (connected) "Message" else "Draft (offline)") },
                     isError = field.text.isNotBlank() && !validation.canSend,
                     maxLines = if (compact) 2 else 3,
                     shape = RoundedCornerShape(14.dp)
@@ -191,7 +215,8 @@ internal fun MessageConversationScreen(
                     enabled = connected && validation.canSend,
                     onClick = {
                         if (vm.sendDraft(key, field.text)) {
-                            changeField(TextFieldValue(""))
+                            field = TextFieldValue("")
+                            error = null
                             scope.launch {
                                 val count = listState.layoutInfo.totalItemsCount
                                 if (count > 0) listState.animateScrollToItem(count - 1)
@@ -208,9 +233,24 @@ internal fun MessageConversationScreen(
                 Text("${validation.bytes}/$MESSAGE_UTF8_LIMIT UTF-8 bytes",
                     color = if (validation.bytes > MESSAGE_UTF8_LIMIT) ChatAmber else ChatMuted, fontSize = 10.sp)
             }
-            val issue = error ?: validation.problem?.takeIf { field.text.isNotBlank() }
+            val issue = error ?: historyStatus.takeIf { it.contains("failed") } ?: validation.problem?.takeIf { field.text.isNotBlank() }
             issue?.let { Text(it, color = ChatAmber, fontSize = 11.sp) }
         }
+    }
+
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Clear local conversation history?") },
+            text = { Text("Remove saved messages and unread indicators for ${conversation.title} on this device? The draft, radio contacts and other conversations stay. This does not remove messages already held by the radio or other devices.") },
+            confirmButton = { TextButton(onClick = {
+                confirmClear = false
+                if (!vm.clearConversation(snapshot.historyRadioKey, conversation.historyId)) {
+                    error = "Could not clear history. Check local storage and try again."
+                }
+            }) { Text("Clear") } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } }
+        )
     }
 
     if (emojiOpen) EmojiPicker(onDismiss = { emojiOpen = false }, onSelect = {
@@ -247,9 +287,7 @@ internal fun MessageConversationScreen(
 
     // Re-resolve by native attempt ID so a status update while the dialog is open is reflected.
     actionMessage?.let { original ->
-        val message = if (original.attemptId > 0) conversation.messages.firstOrNull {
-            it.attemptId == original.attemptId && it.attemptLink == original.attemptLink
-        } ?: original else original
+        val message = conversation.messages.firstOrNull { it.archiveId == original.archiveId } ?: original
         MessageActions(
             message = message, channel = conversation.isChannel,
             canRetry = canRetryMessage(message, snapshot.radioSession, connected, retried),
@@ -272,7 +310,7 @@ internal fun MessageConversationScreen(
             text = { Text("This queues a new transmission. The original request may already have reached the recipient, so a duplicate is possible. The original entry remains in the conversation.") },
             confirmButton = { TextButton(onClick = {
                 retryTarget = null
-                if (!vm.retryMessage(conversation.id, message.attemptId, message.attemptLink)) {
+                if (!vm.retryMessage(key, message.attemptId, message.attemptLink)) {
                     error = "Retry unavailable: the connection or message state changed. You can still insert the text into a draft."
                 } else {
                     error = null

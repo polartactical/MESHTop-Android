@@ -4,7 +4,7 @@ package org.meshtop.android.meshcore
 object NativeMeshCore {
     init { System.loadLibrary("meshtop_companion") }
 
-    external fun nativeCreate(): Long
+    external fun nativeCreate(historySalt: String): Long
     external fun nativeDestroy(handle: Long)
     external fun nativeConnected(handle: Long, deviceName: String)
     external fun nativeDisconnected(handle: Long)
