@@ -42,6 +42,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import org.meshtop.android.ble.NearbyRadio
 import org.meshtop.android.ui.screens.RadioViewModel
 import org.meshtop.android.ui.screens.MessageConversationScreen
+import org.meshtop.android.ui.screens.conversationSelectionKey
+import org.meshtop.android.ui.screens.LegacyChatHistoryDialog
 import org.meshtop.android.ui.screens.RadioContact
 import org.meshtop.android.ui.screens.RadioSnapshot
 import org.meshtop.android.ui.screens.AdvertSendState
@@ -398,6 +400,9 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
     val snapshot by vm.snapshot.collectAsState()
     val ble by vm.bleDiagnostics.collectAsState()
     val pumpStatus by vm.pumpStatus.collectAsState()
+    val historyStatus by vm.historyStatus.collectAsState()
+    val legacyHistory by vm.legacyHistory.collectAsState()
+    var legacyOpen by remember { mutableStateOf(false) }
     var selectedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedContactKey by rememberSaveable { mutableStateOf<String?>(null) }
     val menuListState = rememberLazyListState()
@@ -406,7 +411,9 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
         if (confirmConnectionActions) connectionAction = action
         else if (action == "Reconnect") vm.reconnect() else vm.disconnect()
     }
-    val selectedConversation = snapshot.conversations.firstOrNull { it.id == selectedConversationId }
+    val selectedConversation = snapshot.conversations.firstOrNull {
+        conversationSelectionKey(snapshot.historyRadioKey, it.historyId) == selectedConversationId
+    }
     val selectedContact = snapshot.contacts.firstOrNull { it.key == selectedContactKey }
 
     // System edge swipe / Back button follows the same path as the visible
@@ -443,7 +450,9 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
         )
         return
     }
-    if (selectedConversationId != null && snapshot.conversations.none { it.id == selectedConversationId }) {
+    if (selectedConversationId != null && snapshot.conversations.none {
+            conversationSelectionKey(snapshot.historyRadioKey, it.historyId) == selectedConversationId
+        }) {
         selectedConversationId = null
     }
 
@@ -491,13 +500,24 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
             Text(if (scanning) "SCANNING FOR MESHCORE COMPANIONS…" else "${devices.size} COMPANION CANDIDATES", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
         }
         items(devices, key = { "device:${it.address}" }) { radio -> RadioRow(radio) { vm.connect(radio.address, radio.name) } }
+        item(key = "mesh-conversations-heading") {
+            SectionLabel("CONVERSATIONS · ${snapshot.conversations.size}")
+            if (snapshot.historyRadioKey.isNotBlank()) Text(
+                "${snapshot.historyRadioName.ifBlank { "Radio" }} · ${snapshot.historyRadioKey.take(12)}" +
+                    if (snapshot.stateName == "Connected") "" else " · saved history",
+                color = Muted, fontSize = 11.sp
+            )
+            Text(historyStatus, color = if (historyStatus.contains("failed")) Amber else Muted, fontSize = 11.sp)
+        }
+        if (vm.legacyHistoryAvailable) item(key = "legacy-chat-history") {
+            TextButton(onClick = { legacyOpen = true; vm.browseLegacyHistory() }) { Text("Legacy history (read-only)", color = Teal) }
+        }
         if (snapshot.conversations.isNotEmpty()) {
-            item(key = "mesh-conversations-heading") { SectionLabel("CONVERSATIONS · ${snapshot.conversations.size}") }
-            items(snapshot.conversations, key = { "conversation:${it.id}" }) { conversation ->
+            items(snapshot.conversations, key = { "conversation:${conversationSelectionKey(snapshot.historyRadioKey, it.historyId)}" }) { conversation ->
                 Surface(
                     color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth().clickable {
-                        vm.markRead(conversation.id)
-                        selectedConversationId = conversation.id
+                        vm.markRead(snapshot.historyRadioKey, conversation.historyId)
+                        selectedConversationId = conversationSelectionKey(snapshot.historyRadioKey, conversation.historyId)
                     }
                 ) {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -505,7 +525,9 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(conversation.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Text("${if (conversation.isChannel) "Channel" else "Direct message"} · ${conversation.messageCount} messages", color = Muted, fontSize = 10.sp)
+                            Text("${if (conversation.isChannel) "Channel" else "Direct message"} · ${conversation.messageCount} messages" +
+                                (if (conversation.draft.isNotEmpty()) " · Draft" else "") +
+                                (if (!conversation.sendAvailable) " · Saved" else ""), color = Muted, fontSize = 10.sp)
                         }
                         if (conversation.unread > 0) {
                             Surface(color = Teal, shape = RoundedCornerShape(12.dp)) {
@@ -520,7 +542,7 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
         if (snapshot.contacts.isNotEmpty()) {
             item(key = "mesh-contacts-heading") { SectionLabel("CONTACTS · ${snapshot.contacts.size}") }
             items(snapshot.contacts, key = { "contact:${it.key}" }) { contact ->
-                val canChat = contact.type == 1 && snapshot.stateName == "Connected"
+                val canChat = contact.type == 1 && snapshot.stateName == "Connected" && snapshot.historyReady
                 Surface(
                     color = Panel, shape = RoundedCornerShape(9.dp), modifier = Modifier.fillMaxWidth()
                 ) {
@@ -564,6 +586,12 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
         item(key = "mesh-pairing-help") {
             Text("Pairing is handled by Android's system Bluetooth UI. If prompted, enter the radio's BLE PIN (MeshCore default: 123456 unless changed).", color = Muted, fontSize = 10.sp)
         }
+    }
+    if (legacyOpen) {
+        LegacyChatHistoryDialog(legacyHistory, vm::browseLegacyHistory, onDismiss = {
+            legacyOpen = false
+            vm.closeLegacyHistory()
+        })
     }
     connectionAction?.let { action ->
         AlertDialog(

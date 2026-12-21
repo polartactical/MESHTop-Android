@@ -1,6 +1,8 @@
 package org.meshtop.android.ui.screens
 
 import android.app.Application
+import android.content.Context
+import java.security.SecureRandom
 import android.bluetooth.BluetoothManager
 import android.os.SystemClock
 import android.net.Uri
@@ -25,6 +27,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.util.UUID
 import org.meshtop.android.ble.BleScanner
 import org.meshtop.android.ble.BleDiagnostics
 import org.meshtop.android.ble.MeshCoreBleClient
@@ -38,13 +41,17 @@ data class RadioContact(
 data class RadioMessage(
     val who: String, val text: String, val timestamp: Long, val mine: Boolean,
     val status: Int, val hops: Int, val heardByCount: Int = 0,
-    val attemptId: Long = 0, val attemptLink: Long = 0
+    val attemptId: Long = 0, val attemptLink: Long = 0,
+    val sentTimestamp: Long = 0, val nativeSequence: Long = 0,
+    val senderIdentity: String = "", val archiveId: String = "", val unread: Boolean = false
 )
 data class RadioConversation(
     val id: String, val title: String, val isChannel: Boolean, val unread: Int,
-    val messageCount: Int, val messages: List<RadioMessage> = emptyList()
+    val messageCount: Int, val messages: List<RadioMessage> = emptyList(),
+    val peerKey: String = "", val historyId: String = "", val draft: String = "",
+    val clearedIds: List<String> = emptyList(), val sendAvailable: Boolean = false
 )
- data class RadioChannel(val index: Int, val name: String, val kind: Int)
+ data class RadioChannel(val index: Int, val name: String, val kind: Int, val historyToken: String = "")
  data class HeardPacket(
     val receivedAt: Long, val type: Int, val flood: Boolean, val hops: List<String>, val snr: Double, val rssi: Int,
     val id: Long, val key: String, val name: String, val role: Int,
@@ -78,11 +85,36 @@ data class RadioSnapshot(
     val advertState: AdvertSendState = AdvertSendState.IDLE,
     val advertFlood: Boolean = false,
     val advertErrorCode: Int = -1,
+    val historyRadioKey: String = "",
+    val historyRadioName: String = "",
+    val historyReady: Boolean = false,
+    val historyCanClear: Boolean = false
 )
 
 private sealed interface HistoryCommand {
-    data class Load(val key: String, val generation: Long) : HistoryCommand
-    data class Save(val key: String, val conversations: List<RadioConversation>) : HistoryCommand
+    data object LoadLast : HistoryCommand
+    data class Load(val key: String) : HistoryCommand
+    data class Select(val key: String) : HistoryCommand
+    data class Save(val archive: RadioChatArchive, val previous: RadioChatArchive?, val revision: Long) : HistoryCommand
+}
+
+private class HistorySlot(var archive: RadioChatArchive) {
+    var loaded = false
+    var loadQueued = false
+    var loadError: String? = null
+    var writeError: String? = null
+    var saveQueued = false
+    var revision = 0L
+    var savedRevision = -1L
+    var lastSaved: RadioChatArchive? = null
+    var nextSaveAt = 0L
+
+    fun update(next: RadioChatArchive) {
+        if (archive != next) {
+            archive = next
+            revision++
+        }
+    }
 }
 
 private data class ArchiveInput(
@@ -92,18 +124,29 @@ private data class ArchiveInput(
     val removals: List<NodeRemoval>
 )
 
+/** Only the Android-private salt is persisted; raw channel credentials stay native. */
+private fun chatHistorySalt(app: Application): String {
+    val prefs = app.getSharedPreferences("meshtop_history_identity", Context.MODE_PRIVATE)
+    val saved = runCatching { prefs.getString("channel_salt", null) }.getOrNull()
+    if (saved != null && watchKey(saved) == saved) return saved
+    val salt = ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 255) }
+    // If persistence is unavailable use a run-local salt. Old channel history
+    // will remain read-only rather than being associated with a wrong key.
+    runCatching { prefs.edit().putString("channel_salt", salt).commit() }
+    return salt
+}
+
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
-    private val historyStore = ChatHistoryStore(app.applicationContext)
+    private val historyStore = PersistentChatStore(app.applicationContext)
     private val scanner = BleScanner()
     val devices = scanner.devices.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val scanning = scanner.scanning.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     private val nativeLock = Any()
-    private val nativeHandle = NativeMeshCore.nativeCreate()
+    private val nativeHandle = NativeMeshCore.nativeCreate(chatHistorySalt(app))
     private val _transportState = MutableStateFlow("Radio disconnected")
     val transportState: StateFlow<String> = _transportState.asStateFlow()
-    private val initialHistory = runCatching { historyStore.loadLast() }.getOrDefault(emptyList())
-    private val _snapshot = MutableStateFlow(RadioSnapshot(conversations = initialHistory))
+    private val _snapshot = MutableStateFlow(RadioSnapshot())
     private val _snapshotParseError = MutableStateFlow("None")
     val snapshotParseError: StateFlow<String> = _snapshotParseError.asStateFlow()
     private val _snapshotRaw = MutableStateFlow("")
@@ -113,10 +156,19 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val _bleDiagnostics = MutableStateFlow(BleDiagnostics())
     val bleDiagnostics: StateFlow<BleDiagnostics> = _bleDiagnostics.asStateFlow()
     val snapshot: StateFlow<RadioSnapshot> = _snapshot.asStateFlow()
-    // Composer-only state, accessed from the UI thread. Drafts never enter the native or SQLite history.
-    private val drafts = ConversationDraftBook()
-    internal fun readDraft(key: DraftKey): String = drafts.read(key)
-    internal fun writeDraft(key: DraftKey, text: String) = drafts.write(key, text)
+    // Draft edits share the same verified-radio archive and serialized IO path.
+    internal fun writeDraft(key: DraftKey, text: String): Boolean = synchronized(nativeLock) {
+        val slot = historySlots[key.radioIdentity] ?: return@synchronized false
+        if (nativeClosed || visibleHistoryKey != key.radioIdentity || !slot.loaded ||
+            text.length > MAX_DRAFT_CHARS) return@synchronized false
+        val conversation = slot.archive.conversations.firstOrNull { it.historyId == key.historyId }
+            ?: return@synchronized false
+        if (conversation.draft.isEmpty() && text.isNotEmpty() &&
+            slot.archive.conversations.count { it.draft.isNotEmpty() } >= MAX_CONVERSATION_DRAFTS) return@synchronized false
+        updateArchiveConversation(slot, key.historyId) { it.copy(draft = text) }
+        publishSnapshotLocked(readLiveSnapshotLocked())
+        true
+    }
     private val _retriedAttempts = MutableStateFlow<Set<Long>>(emptySet())
     internal val retriedAttempts = _retriedAttempts.asStateFlow()
     private var retryLink = 0L
@@ -145,22 +197,60 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var lastName = ""
     private val _pumpStatus = MutableStateFlow("Waiting for radio")
     val pumpStatus: StateFlow<String> = _pumpStatus.asStateFlow()
-    private val _historyStatus = MutableStateFlow("Local history ready")
+    private val _historyStatus = MutableStateFlow("Loading last local radio history")
     val historyStatus: StateFlow<String> = _historyStatus.asStateFlow()
+    internal val legacyHistoryAvailable = app.getDatabasePath("meshtop_chat_history.db").exists()
+    private val _legacyHistory = MutableStateFlow(LegacyChatState())
+    internal val legacyHistory = _legacyHistory.asStateFlow()
+    private var legacyHistoryJob: Job? = null
+
+    internal fun browseLegacyHistory(label: String? = null) {
+        if (!legacyHistoryAvailable) return
+        legacyHistoryJob?.cancel()
+        _legacyHistory.value = LegacyChatState(selected = label, loading = true)
+        legacyHistoryJob = viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val store = ChatHistoryStore(getApplication<Application>())
+                    try {
+                        val labels = store.legacyRadioKeys()
+                        LegacyChatState(labels, label, if (label != null && label in labels) store.load(label) else emptyList())
+                    } finally { store.closeStore() }
+                }
+                _legacyHistory.value = result
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _legacyHistory.value = LegacyChatState(selected = label, error = "Legacy history unavailable: ${error.javaClass.simpleName}")
+            }
+        }
+    }
+
+    internal fun closeLegacyHistory() {
+        legacyHistoryJob?.cancel()
+        _legacyHistory.value = LegacyChatState()
+    }
+
 
     // Keep cached transcripts separate from UI snapshots. SQLite work never
     // runs under nativeLock or on the 40 ms polling loop.
     private val historyCommands = Channel<HistoryCommand>(32)
-    private var historyKey = ""
-    private var historyGeneration = 0L
-    private var historyLoaded = false
-    private var historyLoadRequested = false
-    private var historyCache = initialHistory
-    private var lastQueuedHistory: List<RadioConversation>? = null
+    private val historySlots = linkedMapOf<String, HistorySlot>()
+    private val historyRunId = UUID.randomUUID().toString()
+    private var visibleHistoryKey: String? = null
+    private var previousHistoryKey: String? = null
+    private var verifiedHistoryKey: String? = null
+    private var verifiedHistoryLink = 0L
+    private var historyTransition = false
+    private var loadingLastHistory = true
+    private var lastHistoryError: String? = null
+    private var pendingRecentKey: String? = null
+    private val historySequenceOwners = mutableMapOf<Long, String>()
+    private var lastHistoryLive: List<RadioConversation>? = null
+    private var lastHistoryContacts: List<RadioContact>? = null
+    private var lastHistoryChannels: List<RadioChannel>? = null
     private var lastSnapshotJson: String? = null
     private var lastParsedLive: RadioSnapshot? = null
-    private var lastMergedLive: RadioSnapshot? = null
-    private var lastMergedHistory: List<RadioConversation>? = null
     @Volatile private var nativeClosed = false
 
     private val ble = MeshCoreBleClient(
@@ -183,6 +273,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 if (!nativeClosed && linkReady) {
                     NativeMeshCore.nativeOnFrame(nativeHandle, bytes)
                     lastNativeRxElapsed = SystemClock.elapsedRealtime()
+                    // Capture received messages before the native 100-message
+                    // incoming buffer can evict them during a long queue sync.
+                    if (bytes.isNotEmpty() && (bytes[0].toInt() and 0xff) in setOf(7, 8, 16, 17)) {
+                        publishSnapshotLocked(readLiveSnapshotLocked())
+                    }
                 }
             }
         },
@@ -201,34 +296,77 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         // Serialized, bounded history work. Failures cannot stop radio processing.
+        historyCommands.trySend(HistoryCommand.LoadLast)
         viewModelScope.launch(Dispatchers.IO) {
             for (command in historyCommands) {
                 when (command) {
-                    is HistoryCommand.Load -> {
-                        val loaded = runCatching { synchronized(historyStore) { historyStore.load(command.key) } }
+                    HistoryCommand.LoadLast -> {
+                        val result = runCatching { synchronized(historyStore) { historyStore.loadLast() } }
                         synchronized(nativeLock) {
-                            if (!nativeClosed && command.generation == historyGeneration && command.key == historyKey) {
-                                loaded.onSuccess { saved ->
-                                    historyCache = mergeConversationHistory(saved, historyCache)
-                                    _historyStatus.value = "Local history loaded"
-                                }.onFailure {
-                                    _historyStatus.value = "History load failed: ${it.javaClass.simpleName}"
-                                }
-                                // Live updates still work even when reading disk failed.
-                                historyLoaded = true
-                                lastQueuedHistory = null
+                            if (!nativeClosed) {
+                                loadingLastHistory = false
+                                result.onSuccess { saved ->
+                                    if (saved != null && !historyTransition && visibleHistoryKey == null &&
+                                        verifiedHistoryKey == null && !linkReady) {
+                                        val slot = HistorySlot(saved).apply {
+                                            loaded = true
+                                            lastSaved = persistentArchive(saved)
+                                            savedRevision = revision
+                                        }
+                                        historySlots[saved.radioKey] = slot
+                                        visibleHistoryKey = saved.radioKey
+                                        previousHistoryKey = saved.radioKey
+                                    }
+                                }.onFailure { lastHistoryError = "History load failed: ${it.javaClass.simpleName}" }
+                                publishSnapshotLocked(readLiveSnapshotLocked())
                             }
                         }
                     }
+                    is HistoryCommand.Load -> {
+                        val result = runCatching { synchronized(historyStore) { historyStore.load(command.key) } }
+                        synchronized(nativeLock) {
+                            val slot = historySlots[command.key]
+                            if (!nativeClosed && slot != null) {
+                                slot.loaded = true
+                                slot.loadQueued = false
+                                result.onSuccess { saved ->
+                                    val pending = slot.archive
+                                    slot.lastSaved = persistentArchive(saved)
+                                    slot.update(saved.copy(radioName = pending.radioName.ifBlank { saved.radioName },
+                                        conversations = mergeConversationHistory(saved.conversations, pending.conversations)))
+                                    if (persistentArchive(slot.archive) == slot.lastSaved) slot.savedRevision = slot.revision
+                                }.onFailure {
+                                    // Do not overwrite a database we could not read.
+                                    slot.loadError = "History load failed: ${it.javaClass.simpleName}; session only"
+                                }
+                                publishSnapshotLocked(readLiveSnapshotLocked())
+                            }
+                        }
+                    }
+                    is HistoryCommand.Select -> {
+                        val result = runCatching { synchronized(historyStore) { historyStore.selectRadio(command.key) } }
+                        synchronized(nativeLock) {
+                            if (!nativeClosed && result.isFailure)
+                                lastHistoryError = "Could not save last radio selection"
+                        }
+                    }
                     is HistoryCommand.Save -> {
-                        try {
-                            synchronized(historyStore) { historyStore.save(command.key, command.conversations) }
-                            _historyStatus.value = "Local history saved"
-                        } catch (error: Exception) {
-                            _historyStatus.value = "History save failed: ${error.javaClass.simpleName}"
-                            delay(2_000)
-                            synchronized(nativeLock) {
-                                if (command.key == historyKey) lastQueuedHistory = null
+                        val result = runCatching { synchronized(historyStore) {
+                            historyStore.save(command.archive, command.previous)
+                        } }
+                        synchronized(nativeLock) {
+                            val slot = historySlots[command.archive.radioKey]
+                            if (!nativeClosed && slot != null) {
+                                slot.saveQueued = false
+                                result.onSuccess {
+                                    slot.lastSaved = command.archive
+                                    slot.savedRevision = command.revision
+                                    slot.writeError = null
+                                }.onFailure {
+                                    slot.writeError = "History save failed: ${it.javaClass.simpleName}"
+                                    slot.nextSaveAt = SystemClock.elapsedRealtime() + 2_000
+                                }
+                                publishSnapshotLocked(readLiveSnapshotLocked())
                             }
                         }
                     }
@@ -415,6 +553,17 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             linkReady = false
             NativeMeshCore.nativeDisconnected(nativeHandle)
             publishSnapshotLocked(readLiveSnapshotLocked())
+            // Do not show the previous radio's transcript while the replacement
+            // is still negotiating identity.
+            historyTransition = true
+            visibleHistoryKey = null
+            verifiedHistoryKey = null
+            verifiedHistoryLink = 0L
+            lastHistoryLive = null
+            lastHistoryContacts = null
+            lastHistoryChannels = null
+            historySequenceOwners.clear()
+            publishSnapshotLocked(readLiveSnapshotLocked())
         }
         ble.connect(device, name)
         startProtocolPump()
@@ -430,6 +579,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             if (nativeClosed) return
             linkReady = false
             NativeMeshCore.nativeDisconnected(nativeHandle)
+            historyTransition = false
+            if (visibleHistoryKey == null) visibleHistoryKey = previousHistoryKey
             publishSnapshotLocked(readLiveSnapshotLocked())
         }
         ble.disconnect()
@@ -438,12 +589,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     // A saved direct conversation may not yet exist in a fresh native session.
     // Only reopen it against a unique full contact key reported by this radio.
-    private fun ensureDirectConversationLocked(conversationId: String): Boolean {
+    private fun ensureDirectConversationLocked(conversationId: String, live: RadioSnapshot): Boolean {
         if (!conversationId.startsWith("d:")) return true
         val prefix = conversationId.removePrefix("d:")
         if (prefix.length != 12) return false
-        val matches = _snapshot.value.contacts.filter { it.key.startsWith(prefix, ignoreCase = true) }
-        val contact = matches.singleOrNull() ?: return false
+        val contact = live.contacts.singleOrNull { it.key.startsWith(prefix, ignoreCase = true) } ?: return false
+        if (contact.type != 1 || watchKey(contact.key) == null) return false
         return NativeMeshCore.nativeOpenDm(nativeHandle, contact.key) == conversationId
     }
 
@@ -459,78 +610,114 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun sendText(conversationId: String, text: String): Boolean = synchronized(nativeLock) {
-        sendTextLocked(conversationId, text)
+        val conversation = _snapshot.value.conversations.singleOrNull { it.id == conversationId && it.sendAvailable }
+            ?: return@synchronized false
+        sendDraft(DraftKey(_snapshot.value.radioSession, _snapshot.value.historyRadioKey,
+            conversation.id, conversation.title, conversation.historyId), text)
+    }
+
+    private fun currentDraftDestination(key: DraftKey, live: RadioSnapshot): RadioConversation? {
+        if (nativeClosed || !linkReady || live.stateName != "Connected" ||
+            live.radioSession != key.link || chatRadioKey(live) != key.radioIdentity ||
+            visibleHistoryKey != key.radioIdentity) return null
+        val slot = historySlots[key.radioIdentity]?.takeIf { it.loaded } ?: return null
+        val conversation = slot.archive.conversations.firstOrNull { it.historyId == key.historyId && it.id == key.conversationId }
+            ?: return null
+        if (currentChatTitle(conversation, live) != key.title) return null
+        return conversation
     }
 
     internal fun sendDraft(key: DraftKey, text: String): Boolean = synchronized(nativeLock) {
         if (nativeClosed || !linkReady) return@synchronized false
         val live = readLiveSnapshotLocked()
-        if (live.stateName != "Connected" || live.radioSession != key.link ||
-            live.selfKey.ifBlank { live.deviceName } != key.radioIdentity) return@synchronized false
-        val destination = live.conversations.firstOrNull { it.id == key.conversationId }
-        if (destination != null) {
-            if (destination.title != key.title) return@synchronized false
-        } else {
-            // A cached DM may not yet exist in the new native transcript. Keep the
-            // existing reopen behavior only when a unique current contact matches.
-            val prefix = key.conversationId.takeIf { it.startsWith("d:") }?.removePrefix("d:")
-                ?: return@synchronized false
-            if (prefix.length != 12) return@synchronized false
-            val contact = live.contacts.singleOrNull { it.key.startsWith(prefix, ignoreCase = true) }
-                ?: return@synchronized false
-            if (contact.type != 1 || contact.name != key.title) return@synchronized false
+        val destination = currentDraftDestination(key, live) ?: return@synchronized false
+        val accepted = sendTextLocked(destination.id, text, live)
+        if (accepted) {
+            // Clearing the persisted draft is part of the same logical state change
+            // as capturing the new outgoing attempt; never auto-send a loaded draft.
+            historySlots[key.radioIdentity]?.let { slot ->
+                updateArchiveConversation(slot, key.historyId) { it.copy(draft = "") }
+            }
         }
-        sendTextLocked(key.conversationId, text)
+        publishSnapshotLocked(readLiveSnapshotLocked())
+        accepted
     }
 
-    // Called only under nativeLock. Validate the exact trimmed payload before JNI.
-    private fun sendTextLocked(conversationId: String, text: String): Boolean {
+    private fun sendTextLocked(conversationId: String, text: String, live: RadioSnapshot): Boolean {
         val payload = text.trim()
-        if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected" ||
+        if (nativeClosed || !linkReady || live.stateName != "Connected" ||
             !validateComposer(payload).canSend) return false
         if (conversationId.startsWith("c:")) {
             val slot = conversationId.removePrefix("c:").toIntOrNull() ?: return false
-            if (_snapshot.value.channels.none { it.index == slot }) return false
-        } else if (!conversationId.startsWith("d:") || !ensureDirectConversationLocked(conversationId)) return false
-        val accepted = NativeMeshCore.nativeSendText(nativeHandle, conversationId, payload)
-        publishSnapshotLocked(readLiveSnapshotLocked())
-        return accepted
+            if (live.channels.none { it.index == slot }) return false
+        } else if (!conversationId.startsWith("d:") || !ensureDirectConversationLocked(conversationId, live)) return false
+        return NativeMeshCore.nativeSendText(nativeHandle, conversationId, payload)
     }
 
-    /** A deliberate new transmission, never an automatic retry or mutation of the original row. */
-    internal fun retryMessage(conversationId: String, attemptId: Long, expectedLink: Long): Boolean = synchronized(nativeLock) {
-        if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected") return@synchronized false
-        // Do not trust cached/merged history or a stale dialog: recheck an exact native attempt.
+    /** A deliberate new transmission, never a retry of a cached or cleared row. */
+    internal fun retryMessage(key: DraftKey, attemptId: Long, expectedLink: Long): Boolean = synchronized(nativeLock) {
+        if (nativeClosed || !linkReady) return@synchronized false
         val live = readLiveSnapshotLocked()
-        if (live.stateName != "Connected" || live.radioSession != expectedLink) return@synchronized false
-        val message = live.conversations.firstOrNull { it.id == conversationId }
+        val destination = currentDraftDestination(key, live) ?: return@synchronized false
+        if (live.radioSession != expectedLink || destination.messages.none {
+                it.attemptId == attemptId && it.attemptLink == expectedLink
+            }) return@synchronized false
+        val message = live.conversations.firstOrNull { it.id == destination.id }
             ?.messages?.singleOrNull { it.attemptId == attemptId } ?: return@synchronized false
         if (!canRetryMessage(message, live.radioSession, true, _retriedAttempts.value)) return@synchronized false
-        val accepted = sendTextLocked(conversationId, message.text)
+        val accepted = sendTextLocked(destination.id, message.text, live)
         if (accepted) _retriedAttempts.value = _retriedAttempts.value + attemptId
+        publishSnapshotLocked(readLiveSnapshotLocked())
         accepted
     }
 
     fun openDirectMessage(contactKey: String): String = synchronized(nativeLock) {
-        if (nativeClosed || !linkReady || _snapshot.value.stateName != "Connected") return@synchronized ""
-        NativeMeshCore.nativeOpenDm(nativeHandle, contactKey).also { id ->
-            if (id.isNotBlank()) {
-                NativeMeshCore.nativeMarkRead(nativeHandle, id)
-                historyCache = historyCache.map { if (it.id == id) it.copy(unread = 0) else it }
-                publishSnapshotLocked(readLiveSnapshotLocked())
-            }
-        }
+        if (nativeClosed || !linkReady) return@synchronized ""
+        val live = readLiveSnapshotLocked()
+        val key = chatRadioKey(live) ?: return@synchronized ""
+        val peer = watchKey(contactKey) ?: return@synchronized ""
+        if (live.stateName != "Connected" || visibleHistoryKey != key || historySlots[key]?.loaded != true)
+            return@synchronized ""
+        val contact = live.contacts.singleOrNull { it.key.startsWith(peer.take(12), ignoreCase = true) }
+            ?: return@synchronized ""
+        if (watchKey(contact.key) != peer || contact.type != 1) return@synchronized ""
+        val id = NativeMeshCore.nativeOpenDm(nativeHandle, contact.key)
+        if (id.isBlank()) return@synchronized ""
+        publishSnapshotLocked(readLiveSnapshotLocked())
+        val historyId = "d:$peer"
+        markRead(key, historyId)
+        conversationSelectionKey(key, historyId)
     }
 
-    fun markRead(conversationId: String) = synchronized(nativeLock) {
-        if (!nativeClosed) {
-            if (linkReady && _snapshot.value.stateName == "Connected") {
-                ensureDirectConversationLocked(conversationId)
-                NativeMeshCore.nativeMarkRead(nativeHandle, conversationId)
-            }
-            historyCache = historyCache.map { if (it.id == conversationId) it.copy(unread = 0) else it }
-            publishSnapshotLocked(readLiveSnapshotLocked())
-        }
+    fun markRead(radioKey: String, historyId: String) = synchronized(nativeLock) {
+        val slot = historySlots[radioKey] ?: return@synchronized
+        if (nativeClosed || visibleHistoryKey != radioKey || !slot.loaded) return@synchronized
+        val conversation = slot.archive.conversations.firstOrNull { it.historyId == historyId }
+            ?: return@synchronized
+        if (conversation.unread == 0) return@synchronized
+        updateArchiveConversation(slot, historyId, ::markLocalConversationRead)
+        val live = readLiveSnapshotLocked()
+        if (linkReady && chatRadioKey(live) == radioKey && live.conversations.any {
+                liveHistoryConversation(it, live.contacts, live.channels)?.historyId == historyId
+            }) NativeMeshCore.nativeMarkRead(nativeHandle, conversation.id)
+        publishSnapshotLocked(readLiveSnapshotLocked())
+    }
+
+    internal fun clearConversation(radioKey: String, historyId: String): Boolean = synchronized(nativeLock) {
+        val slot = historySlots[radioKey] ?: return@synchronized false
+        if (nativeClosed || visibleHistoryKey != radioKey || !slot.loaded || slot.loadError != null ||
+            slot.archive.conversations.none { it.historyId == historyId }) return@synchronized false
+        updateArchiveConversation(slot, historyId, ::clearLocalConversation)
+        slot.nextSaveAt = 0L
+        publishSnapshotLocked(readLiveSnapshotLocked())
+        true
+    }
+
+    private fun updateArchiveConversation(slot: HistorySlot, historyId: String,
+        change: (RadioConversation) -> RadioConversation) {
+        slot.update(slot.archive.copy(conversations = slot.archive.conversations.map {
+            if (it.historyId == historyId) change(it) else it
+        }))
     }
 
     fun setFavorite(contactKey: String, favorite: Boolean) = synchronized(nativeLock) {
@@ -605,12 +792,46 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // Called while nativeLock is held. This is in-memory-only: disk requests
-    // are queued, then live radio state is published independently of them.
+    // Called under nativeLock. Disk requests are merely queued; radio polling
+    // never waits on SQLite. Save one immutable revision at a time per radio.
+    private fun scheduleHistoryLocked() {
+        pendingRecentKey?.let { key ->
+            if (historyCommands.trySend(HistoryCommand.Select(key)).isSuccess) pendingRecentKey = null
+        }
+        val now = SystemClock.elapsedRealtime()
+        for ((key, slot) in historySlots) {
+            if (!slot.loaded && !slot.loadQueued) {
+                slot.loadQueued = historyCommands.trySend(HistoryCommand.Load(key)).isSuccess
+            } else if (slot.loaded && slot.loadError == null && !slot.saveQueued &&
+                slot.revision != slot.savedRevision && now >= slot.nextSaveAt) {
+                val data = persistentArchive(slot.archive)
+                if (data == slot.lastSaved) slot.savedRevision = slot.revision
+                else if (historyCommands.trySend(HistoryCommand.Save(data, slot.lastSaved, slot.revision)).isSuccess) {
+                    slot.saveQueued = true
+                    slot.nextSaveAt = now + 500L
+                }
+            }
+        }
+        // Evict inactive, fully committed in-memory profiles only. Disk history
+        // remains available when their public key is next verified.
+        while (historySlots.size > 4) {
+            val old = historySlots.entries.firstOrNull {
+                it.key != visibleHistoryKey && it.key != verifiedHistoryKey && it.key != previousHistoryKey &&
+                    it.value.loaded && !it.value.saveQueued && it.value.savedRevision == it.value.revision
+            } ?: break
+            historySlots.remove(old.key)
+        }
+    }
+
     private fun publishSnapshotLocked(live: RadioSnapshot) {
         if (live.stateName == "Parse error") {
-            _snapshot.value = _snapshot.value.copy(stateName = live.stateName, status = live.status)
-            lastMergedLive = null
+            val previous = _snapshot.value
+            _snapshot.value = previous.copy(stateName = live.stateName, status = live.status,
+                historyRadioKey = if (historyTransition) "" else previous.historyRadioKey,
+                historyReady = !historyTransition && previous.historyReady,
+                historyCanClear = !historyTransition && previous.historyCanClear,
+                conversations = if (historyTransition) emptyList() else previous.conversations.map { it.copy(sendAvailable = false) })
+            scheduleHistoryLocked()
             return
         }
         if (live.radioSession != retryLink) {
@@ -619,38 +840,74 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
         trafficRecorder.observe(live.radioSession, linkReady, System.currentTimeMillis(), live.heardPackets)
             ?.let { _trafficHistory.value = it }
-        val key = listOf(live.selfName, live.deviceName)
-            .filter { it.isNotBlank() }.joinToString("|")
-        if (live.stateName == "Connected" && key.isNotBlank()) {
-            if (historyKey != key) {
-                historyKey = key
-                historyGeneration++
-                historyLoaded = false
-                historyLoadRequested = false
-                historyCache = emptyList()
-                lastQueuedHistory = null
+
+        val key = chatRadioKey(live)
+        val identified = linkReady && key != null && live.radioSession > 0 &&
+            (live.stateName == "Connected" || live.stateName == "Syncing")
+        if (identified && key != null) {
+            if (verifiedHistoryLink != live.radioSession || verifiedHistoryKey != key) {
+                verifiedHistoryLink = live.radioSession
+                verifiedHistoryKey = key
+                visibleHistoryKey = key
+                previousHistoryKey = key
+                historyTransition = false
+                pendingRecentKey = key
+                lastHistoryLive = null
+                lastHistoryContacts = null
+                lastHistoryChannels = null
+                historySequenceOwners.clear()
             }
-            if (!historyLoaded && !historyLoadRequested) {
-                historyLoadRequested = historyCommands.trySend(HistoryCommand.Load(key, historyGeneration)).isSuccess
-                if (historyLoadRequested) _historyStatus.value = "Loading local history"
+            val slot = historySlots.getOrPut(key) { HistorySlot(RadioChatArchive(key)) }
+            val name = live.selfName.ifBlank { slot.archive.radioName.ifBlank { live.deviceName } }
+            if (name != slot.archive.radioName) slot.update(slot.archive.copy(radioName = name))
+        } else if (linkReady) {
+            // During handshake there is no proof that this is the previous radio.
+            historyTransition = true
+            visibleHistoryKey = null
+            verifiedHistoryKey = null
+            verifiedHistoryLink = 0L
+            lastHistoryLive = null
+            lastHistoryContacts = null
+            lastHistoryChannels = null
+            historySequenceOwners.clear()
+        }
+        val mayMerge = key != null && key == verifiedHistoryKey && live.radioSession == verifiedHistoryLink &&
+            !historyTransition && (identified || !linkReady)
+        if (mayMerge && key != null) {
+            val slot = historySlots[key]
+            if (slot != null && (lastHistoryLive != live.conversations || lastHistoryContacts != live.contacts || lastHistoryChannels != live.channels)) {
+                val incoming = archiveLiveConversations(historyRunId, live, historySequenceOwners)
+                slot.update(slot.archive.copy(conversations = mergeConversationHistory(slot.archive.conversations, incoming)))
+                lastHistoryLive = live.conversations
+                lastHistoryContacts = live.contacts
+                lastHistoryChannels = live.channels
             }
         }
-        // Avoid re-merging an ever-growing transcript twenty-five times a
-        // second when neither the raw snapshot nor loaded history changed.
-        val merged = if (live === lastMergedLive && historyCache === lastMergedHistory) {
-            historyCache
-        } else {
-            mergeConversationHistory(historyCache, live.conversations).also {
-                historyCache = it
-                lastMergedLive = live
-                lastMergedHistory = it
-                _snapshot.value = live.copy(conversations = it)
-            }
-        }
-        if (live.stateName != "Syncing" && historyLoaded && key == historyKey && merged != lastQueuedHistory) {
-            if (historyCommands.trySend(HistoryCommand.Save(key, merged)).isSuccess) {
-                lastQueuedHistory = merged
-            }
+
+        scheduleHistoryLocked()
+        val slot = visibleHistoryKey?.let { historySlots[it] }
+        val ready = slot?.loaded == true
+        val canSend = ready && identified && live.stateName == "Connected" && key == visibleHistoryKey
+        val conversations = if (ready && slot != null) slot.archive.conversations.map { conversation ->
+            val title = if (canSend) currentChatTitle(conversation, live) else null
+            conversation.copy(title = title ?: conversation.title, sendAvailable = title != null)
+        } else emptyList()
+        _snapshot.value = live.copy(
+            conversations = conversations,
+            historyRadioKey = slot?.archive?.radioKey.orEmpty(),
+            historyRadioName = slot?.archive?.radioName.orEmpty(),
+            historyReady = ready,
+            historyCanClear = ready && slot?.loadError == null
+        )
+        _historyStatus.value = when {
+            historyTransition -> "Waiting for verified radio identity"
+            slot == null && loadingLastHistory -> "Loading last local radio history"
+            slot == null -> lastHistoryError ?: "No saved radio history"
+            !ready -> "Loading radio history"
+            slot.loadError != null -> slot.loadError!!
+            slot.writeError != null -> slot.writeError!!
+            slot.saveQueued || slot.savedRevision != slot.revision -> "Saving local history"
+            else -> "Local history saved"
         }
     }
 
@@ -680,7 +937,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val channels = buildList {
             if (channelsJson != null) for (i in 0 until channelsJson.length()) {
                 val item = channelsJson.getJSONObject(i)
-                add(RadioChannel(item.optInt("index"), item.optString("name"), item.optInt("kind")))
+                add(RadioChannel(item.optInt("index"), item.optString("name"), item.optInt("kind"), item.optString("historyToken")))
             }
         }
         val convsJson = root.optJSONArray("conversations")
@@ -695,13 +952,16 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                             message.optString("who"), message.optString("text"),
                             message.optLong("timestamp"), message.optBoolean("mine"),
                             message.optInt("status"), message.optInt("hops", -1), message.optInt("heardByCount"),
-                            message.optLong("attemptId"), message.optLong("attemptLink")
+                            message.optLong("attemptId"), message.optLong("attemptLink"),
+                            message.optLong("sentTimestamp"), message.optLong("nativeSequence"),
+                            message.optString("senderIdentity")
                         ))
                     }
                 }
                 add(RadioConversation(
                     item.optString("id"), item.optString("title"), item.optBoolean("channel"),
-                    item.optInt("unread"), item.optInt("messageCount"), messages
+                    item.optInt("unread"), item.optInt("messageCount"), messages,
+                    peerKey = item.optString("peerKey")
                 ))
             }
         }

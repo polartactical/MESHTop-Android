@@ -34,7 +34,8 @@ internal fun validateComposer(raw: String): ComposerValidation {
     })
 }
 
-internal data class DraftKey(val link: Long, val radioIdentity: String, val conversationId: String, val title: String)
+internal data class DraftKey(val link: Long, val radioIdentity: String, val conversationId: String, val title: String,
+    val historyId: String = conversationId)
 
 /** In-memory, bounded, scoped to the actual link/destination. Never persisted as chat history. */
 internal class ConversationDraftBook(private val limit: Int = MAX_CONVERSATION_DRAFTS) {

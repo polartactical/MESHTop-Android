@@ -243,8 +243,7 @@ void Companion::tick() {
       if (onChange) onChange();
     }
     if (c.kind == K_SEND_CH || c.kind == K_SEND_DM)
-      if (Conv *cv = conv(c.convId))
-        if (c.msgIndex < cv->msgs.size()) cv->msgs[c.msgIndex].status = MS_FAILED;
+      if (RMsg *m = queuedMessage(c)) m->status = MS_FAILED;
     if (!c.errMsg.empty()) toast(false, c.errMsg + " (radio didn't answer)");
     done();
   }
@@ -319,6 +318,13 @@ Conv *Companion::conv(const std::string &id) {
     if (c.id == id) return &c;
   return nullptr;
 }
+RMsg *Companion::queuedMessage(const Cmd &cmd) {
+  if (!cmd.msgSequence) return nullptr;
+  if (Conv *cv = conv(cmd.convId))
+    for (auto &message : cv->msgs)
+      if (message.clientMessageSequence == cmd.msgSequence) return &message;
+  return nullptr;
+}
 Conv &Companion::channelConv(int idx, const std::string &name) {
   std::string id = "c:" + std::to_string(idx);
   if (Conv *c = conv(id)) {
@@ -375,10 +381,20 @@ void Companion::markRead(const std::string &id) {
   if (Conv *c = conv(id)) c->unread = 0;
 }
 void Companion::addIncoming(Conv &c, RMsg m) {
+  m.clientMessageSequence = ++nextClientMessageSequence_;
   c.lastTs = std::max(c.lastTs, m.ts);
   c.msgs.push_back(m);
   if (onStore) onStore(c, c.msgs.back());
-  if (c.msgs.size() > 100) c.msgs.erase(c.msgs.begin());
+  // Never evict an in-flight send or a direct message awaiting its receipt.
+  // Keep the new incoming row available to Android's per-frame archive capture.
+  if (c.msgs.size() > 100) {
+    auto end = c.msgs.end() - 1;
+    auto old = std::find_if(c.msgs.begin(), end, [&](const RMsg &x) {
+      return !x.mine || (x.status != MS_SENDING &&
+          (c.isChannel || x.status != MS_SENT || !x.ackDeadline));
+    });
+    if (old != end) c.msgs.erase(old);
+  }
   c.unread++;
   std::string id = c.id;
   sortConvs();
@@ -418,12 +434,13 @@ bool Companion::sendText(const std::string &convId, const std::string &text0) {
   m.mine = true;
   m.status = MS_SENDING;
   m.sentTs = ts;
+  m.clientMessageSequence = ++nextClientMessageSequence_;
   c->msgs.push_back(m);
   c->lastTs = m.ts;
   if (onStore) onStore(*c, c->msgs.back());
   Cmd cmd;
   cmd.convId = convId;
-  cmd.msgIndex = c->msgs.size() - 1;
+  cmd.msgSequence = m.clientMessageSequence;
   if (c->isChannel) {
     cmd.kind = K_SEND_CH;
     cmd.bytes = {CMD_SEND_CHANNEL_TXT_MSG, 0, (uint8_t)c->chIdx};
@@ -1670,8 +1687,10 @@ void Companion::frame(const uint8_t *d, size_t n) {
       if (txtType == 0 || txtType == 2) claimDmCopies(d[o], m);
       Conv &c = dmConv(prefix);
       m.who = c.title;
+      m.clientSenderIdentity = prefix;
       if (txtType == 2 && n >= t + 4) {  // room server post: 4-byte author key prefix, then the text
         std::string author = toHex(d + t, 4);
+        m.clientSenderIdentity += ":" + author;
         RContact *a = contactByPrefix(author);
         m.who = a ? a->name.str() : author;
         t += 4;
@@ -1713,7 +1732,7 @@ void Companion::frame(const uint8_t *d, size_t n) {
       bool shown = false;  // already shown from the air (phone mode)
       if (Conv *cv = conv("c:" + std::to_string(idx)))
         for (int k = (int)cv->msgs.size() - 1; k >= 0 && k >= (int)cv->msgs.size() - 40; k--)
-          if (!cv->msgs[k].mine && cv->msgs[k].sentTs == ts && cv->msgs[k].text == m.text) shown = true;
+          if (ts != 0 && !cv->msgs[k].mine && cv->msgs[k].sentTs == ts && cv->msgs[k].who == m.who && cv->msgs[k].text == m.text) shown = true;
       if (!shown) addIncoming(channelConv(idx, ""), m);
       done();
       syncNow();
@@ -1725,13 +1744,11 @@ void Companion::frame(const uint8_t *d, size_t n) {
     case RESP_SENT: {
       Cmd &c = outbox_.front();
       if (k == K_SEND_DM && n >= 10) {
-        if (Conv *cv = conv(c.convId))
-          if (c.msgIndex < cv->msgs.size()) {
-            RMsg &m = cv->msgs[c.msgIndex];
-            m.status = MS_SENT;
-            m.ack = u32(d + 2);
-            m.ackDeadline = now() + std::max<int64_t>(u32(d + 6), 3000) * 2 + 10000;
-          }
+        if (RMsg *m = queuedMessage(c)) {
+          m->status = MS_SENT;
+          m->ack = u32(d + 2);
+          m->ackDeadline = now() + std::max<int64_t>(u32(d + 6), 3000) * 2 + 10000;
+        }
       }
       if (k == K_TRACE && n >= 10 && trace.waiting) {
         trace.deadline = now() + std::max<int64_t>(u32(d + 6), 5000) + 8000;
@@ -1800,8 +1817,7 @@ void Companion::frame(const uint8_t *d, size_t n) {
         discovery.note = "Your radio couldn't send the request (busy, or its firmware is too old).";
       }
       if (c.kind == K_SEND_CH || c.kind == K_SEND_DM)
-        if (Conv *cv = conv(c.convId))
-          if (c.msgIndex < cv->msgs.size()) cv->msgs[c.msgIndex].status = code == RESP_OK ? MS_SENT : MS_FAILED;
+        if (RMsg *m = queuedMessage(c)) m->status = code == RESP_OK ? MS_SENT : MS_FAILED;
       if (c.kind == K_LOGIN || c.kind == K_STATUS) {
         RemoteStatus &r = remote[c.key.substr(0, 12)];
         r.waitingLogin = r.waitingStatus = false;
