@@ -121,6 +121,27 @@ Open a chat and choose its three-dot menu → Clear local history. Confirm to re
 
 The prior name-keyed `meshtop_chat_history.db` remains unchanged. If it exists, MESH → Legacy history (read-only) browses its old named profiles and transcripts; no automatic import or send is allowed because their radio identity cannot be proven. The new `meshtop_chat_history_v2.db` uses verified identities. It remains local and unencrypted beyond Android's normal device/app-private storage protections. SQLite work runs on a bounded serialized IO path, with coalesced writes and load/save failure feedback. A failed load does not overwrite that radio's stored archive; session messages remain usable. A sudden process kill can lose outstanding uncommitted changes; allow the status to reach Local history saved before stopping the app.
 
+## Radio settings (0.4.1-36)
+
+Open **MESH → Radio settings** to view the verified connected companion's identity, firmware, battery, RF parameters and configured channel slots. Android application preferences remain in their existing Settings screen.
+
+- Advertised name: review, then Apply (31 UTF-8 bytes maximum). No automatic advert is sent.
+- Stored radio coordinates: explicitly turn advert location sharing off before editing or clearing the radio's position. Latitude/longitude are decimal degrees rounded to microdegrees. A stored position is not a phone GPS fix; Null Island (0, 0) is the protocol's empty-position sentinel. Enable sharing only in its own separate confirmation. Already shared positions may remain on other radios. No background GPS or automatic advert.
+- Radio clock: manually synchronize from the phone. Auto-add contacts and known path hash sizes (1–3 bytes) are editable; unrecognized modes are left untouched. Other parameter bytes are preserved when editing auto-add or advert policy.
+- Channels: join Public or a normalized hashtag in a free slot, rename a private channel without changing the key, or explicitly remove a selected slot. All slots must have been read successfully; duplicate keys/names and full capacity are rejected. Raw private secrets are never copied to Android/UI/logs. Read-back checks the exact slot, name and key before marking success. Removing a channel removes its key from the radio, not its saved local chat. Private keys cannot be restored using this screen. Existing archive/drafts remain scoped to their verified channel identities.
+- Radio-confirmed OK is distinguished from matching channel read-back. One settings command is allowed at a time, with current radio identity and settings rechecked before queuing. No auto-retry, and no optimistic update before OK. A timeout, unexpected response or mismatched configuration requires reconnect; if the result of a settings command is uncertain, the companion protocol pauses until a new link reads back settings. Radio writes affect the connected radio, not other radios in the mesh.
+- RF frequency, bandwidth, spreading/coding rate and power are informational in this increment. Regional presets and RF edits, private channel key creation/import/export, PIN and reboot remain deferred.
+
+### PR #36 manual validation (not run by the contributor)
+
+1. With a connected companion, compare firmware, identity, stored position, RF and channel capacity with the radio's usual client. Disconnect/reconnect and switch to a second radio; no stale settings may be applied. Back returns to MESH.
+2. Cancel name changes; apply a short UTF-8 name and reject more than 31 bytes. Reconnect to check persistence, then send a manual advert separately if desired.
+3. Disable advert sharing (if enabled); change/clear benign test coordinates and check after reconnect. Verify coordinate range validation, explicit opt-in, no automatic advert, and independent direct-message location behavior.
+4. Toggle auto-add and restore the original setting; test supported hash sizes and clock sync, then restore original path hash size. Check older firmware hides unsupported modes.
+5. With disposable Public/hashtag test slots, join, reject duplicates, verify read-back, remove and reconnect. For private rename use a disposable channel whose key has been backed up separately; verify its key remains unchanged and old history stays separate. Never remove a private channel without its backup. Check existing messaging and map behavior.
+6. Interrupt a settings write in flight and verify that uncertainty is reported, settings edits are blocked and no automatic retry occurs. Reconnect and check actual values before deciding whether to retry.
+7. Check small phones/landscape: settings list and confirmation body scroll; Apply and Cancel remain reachable.
+
 ## Protocol regression test
 On a host with a C++20 compiler:
 

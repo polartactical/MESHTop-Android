@@ -352,6 +352,16 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSendAdvert(JNIEnv *, jobj
     return JNI_TRUE;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_org_meshtop_android_meshcore_NativeMeshCore_nativeConfigure(JNIEnv *env, jobject, jlong handle,
+                                                               jint operation, jstring text, jint first, jint second) {
+    auto *s = session(handle);
+    if (!s || !text) return JNI_FALSE;
+    const bool queued = s->companion.configure(operation, fromJString(env, text), first, second);
+    if (queued) s->recordEvent("RADIO_CONFIG queued operation=" + std::to_string(operation));
+    return queued ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_org_meshtop_android_meshcore_NativeMeshCore_nativeOpenDm(JNIEnv *env, jobject, jlong handle, jstring contactKey) {
     auto *s = session(handle);
@@ -410,7 +420,7 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
     if (!s) return toJString(env, "{}");
     const auto &c = s->companion;
     std::ostringstream o;
-    o << "{\"state\":" << static_cast<int>(c.state)
+    o << std::setprecision(12) << "{\"state\":" << static_cast<int>(c.state)
       << ",\"stateName\":" << jsonQuote(st::radioStateName(c.state))
       << ",\"status\":" << jsonQuote(c.status)
       << ",\"deviceName\":" << jsonQuote(c.devName)
@@ -423,6 +433,27 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
       << ",\"advertState\":" << static_cast<int>(c.advertState)
       << ",\"advertFlood\":" << (c.advertFlood ? "true" : "false")
       << ",\"advertErrorCode\":" << c.advertErrorCode
+      << ",\"radioConfig\":{"
+      << "\"valid\":" << (c.selfInfoValid ? "true" : "false")
+      << ",\"available\":" << (c.configAvailable() ? "true" : "false")
+      << ",\"locked\":" << (c.configLocked ? "true" : "false")
+      << ",\"state\":" << static_cast<int>(c.configState)
+      << ",\"operation\":" << c.configOperation
+      << ",\"errorCode\":" << c.configErrorCode
+      << ",\"model\":" << jsonQuote(c.model)
+      << ",\"firmwareCode\":" << c.fwCode
+      << ",\"frequencyMHz\":" << c.freqMHz
+      << ",\"bandwidthKHz\":" << c.bwKHz
+      << ",\"spreadingFactor\":" << c.sf
+      << ",\"codingRate\":" << c.cr
+      << ",\"txPower\":" << c.txPower
+      << ",\"maxTxPower\":" << c.maxTxPower
+      << ",\"locationPolicy\":" << static_cast<int>(c.locPolicy)
+      << ",\"manualAdd\":" << static_cast<int>(c.manualAdd)
+      << ",\"pathHashMode\":" << c.pathHashMode
+      << ",\"maxChannels\":" << c.maxChannels
+      << ",\"channelsReady\":" << (c.configChannelsReady() ? "true" : "false")
+      << "}"
       << ",\"firmware\":" << jsonQuote(c.fwVersion)
       << ",\"batteryMv\":" << c.battMv << ",\"contacts\":[";
     for (size_t i = 0; i < c.contacts.size(); ++i) {

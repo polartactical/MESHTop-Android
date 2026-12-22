@@ -181,6 +181,14 @@ void Companion::done() {
 }
 
 void Companion::connected() {
+  configState = CONFIG_IDLE;
+  configOperation = 0;
+  configErrorCode = -1;
+  configLocked = false;
+  configSlot_ = -1;
+  configChannelName_.clear();
+  configChannelSecret_.clear();
+  channelReadMask_ = 0;
   advertState = ADVERT_IDLE;
   advertFlood = false;
   advertErrorCode = -1;
@@ -207,6 +215,8 @@ void Companion::connected() {
 }
 void Companion::disconnected() {
   if (advertState == ADVERT_PENDING) advertState = ADVERT_DISCONNECTED;
+  if (configState == CONFIG_PENDING) finishConfig(CONFIG_DISCONNECTED);
+  channelReadMask_ = 0;
   outbox_.clear();
   inFlight_ = false;
   heardBuf_.clear();
@@ -217,6 +227,7 @@ void Companion::disconnected() {
 }
 
 void Companion::tick() {
+  if (state == R_ERROR && configLocked) return;
   int64_t t = now();
   if (discovery.running && t >= discovery.until) {
     discovery.running = false;
@@ -237,6 +248,10 @@ void Companion::tick() {
   }
   if (inFlight_ && !outbox_.empty() && t - outbox_.front().sentAt > 8000) {
     Cmd &c = outbox_.front();
+    // Responses are untagged. After a timeout never risk attributing a late
+    // command reply to a new settings write on this link.
+    configLocked = true;
+    if (c.kind == K_CONFIG || c.kind == K_CONFIG_READ) finishConfig(CONFIG_TIMEOUT);
     if (c.kind == K_ADVERT) {
       advertState = ADVERT_TIMEOUT;
       toast(false, "Advert request timed out; transmission not confirmed");
@@ -246,6 +261,7 @@ void Companion::tick() {
       if (RMsg *m = queuedMessage(c)) m->status = MS_FAILED;
     if (!c.errMsg.empty()) toast(false, c.errMsg + " (radio didn't answer)");
     done();
+    if (state == R_ERROR && configLocked) return;
   }
   for (auto &c : convs)
     for (auto &m : c.msgs)
@@ -424,7 +440,7 @@ void Companion::restoreMsg(bool isChannel, const std::string &chanName, const st
 bool Companion::sendText(const std::string &convId, const std::string &text0) {
   if (state != R_READY && state != R_SYNCING) return false;
   Conv *c = conv(convId);
-  if (!c || text0.empty()) return false;
+  if (!c || text0.empty() || configState == CONFIG_PENDING) return false;
   std::string text = utf8Clip(text0, 150);  // never half an emoji
   uint32_t ts = (uint32_t)(now() / 1000);
   RMsg m;
@@ -462,7 +478,9 @@ bool Companion::sendAdvert(bool flood) {
   // Don't enqueue an advert while syncing, disconnected, or waiting for a
   // previous manual advert. This uses the same serialized command queue as
   // all other companion commands, never a parallel/raw BLE write.
-  if (state != R_READY || !write || advertState == ADVERT_PENDING) return false;
+  if (state != R_READY || !write || advertState == ADVERT_PENDING ||
+      configState == CONFIG_PENDING || configState == CONFIG_TIMEOUT ||
+      configState == CONFIG_UNEXPECTED || configState == CONFIG_MISMATCH) return false;
   advertState = ADVERT_PENDING;
   advertFlood = flood;
   advertErrorCode = -1;
@@ -962,6 +980,167 @@ void Companion::sendTrace(const TraceTry &way) {
   if (onChange) onChange();
 }
 
+// ---------------------------------------------------------------- tracked Android radio configuration
+bool Companion::configAvailable() const {
+  return state == R_READY && selfInfoValid && write && !configLocked &&
+         configState != CONFIG_PENDING && !inFlight_ && outbox_.empty();
+}
+bool Companion::configChannelsReady() const {
+  return channelsReady() && maxChannels > 0 && maxChannels <= 40 &&
+         channelReadMask_ == ((uint64_t{1} << maxChannels) - 1);
+}
+void Companion::finishConfig(ConfigState result, int error) {
+  configState = result;
+  configErrorCode = error;
+  if (result == CONFIG_TIMEOUT || result == CONFIG_UNEXPECTED || result == CONFIG_MISMATCH) {
+    configLocked = true;
+    // A write may have taken effect even though its reply was lost. Stop the
+    // protocol pump until reconnect, rather than send to stale channel slots
+    // or consume queued messages under an unverified identity.
+    setState(R_ERROR, "Radio settings uncertain. Reconnect to read the radio again.");
+  }
+  configSlot_ = -1;
+  configChannelName_.clear();
+  configChannelSecret_.clear();
+}
+static bool validConfigName(const std::string &name) {
+  return !name.empty() && name.size() <= 31 &&
+         std::none_of(name.begin(), name.end(), [](unsigned char b) { return b < 32 || b == 127; });
+}
+bool Companion::configure(int operation, const std::string &text, int first, int second) {
+  if (!configAvailable()) return false;
+  Cmd cmd;
+  cmd.kind = K_CONFIG;
+  int slot = -1;
+  std::string channelName;
+  uint8_t secret[16] = {0};
+  switch (operation) {
+    case 1:  // advertised name (no automatic advert)
+      if (!validConfigName(text)) return false;
+      cmd.bytes = {CMD_SET_ADVERT_NAME};
+      cmd.bytes.insert(cmd.bytes.end(), text.begin(), text.end());
+      cmd.onOk = [this, text]() { selfName = text; };
+      break;
+    case 2:  // stored radio coordinates; sharing must already be disabled
+      if (locPolicy != 0 || first < -90000000 || first > 90000000 ||
+          second < -180000000 || second > 180000000) return false;
+      cmd.bytes = {CMD_SET_ADVERT_LATLON};
+      put32(cmd.bytes, (uint32_t)(int32_t)first);
+      put32(cmd.bytes, (uint32_t)(int32_t)second);
+      cmd.onOk = [this, first, second]() {
+        hasSelfLoc = first != 0 || second != 0;
+        selfLat = first / 1e6;
+        selfLon = second / 1e6;
+      };
+      break;
+    case 3:  // sharing policy: preserve all other raw parameter bytes
+      if (locPolicy > 1 || first < 0 || first > 1 || (first == 1 && !hasSelfLoc)) return false;
+      cmd.bytes = {CMD_SET_OTHER_PARAMS, manualAdd, telemetry, (uint8_t)first, multiAcks};
+      cmd.onOk = [this, first]() { locPolicy = (uint8_t)first; };
+      break;
+    case 4: {  // manual clock sync, same protocol as normal startup
+      const int64_t seconds = now() / 1000;
+      if (!clockValid || !clockValid() || seconds <= 0 || seconds > 0xFFFFFFFFLL) return false;
+      cmd.bytes = {CMD_SET_DEVICE_TIME};
+      put32(cmd.bytes, (uint32_t)seconds);
+      break;
+    }
+    case 5:  // only edit the two known auto-add modes
+      if (manualAdd > 1 || first < 0 || first > 1) return false;
+      cmd.bytes = {CMD_SET_OTHER_PARAMS, (uint8_t)first, telemetry, locPolicy, multiAcks};
+      cmd.onOk = [this, first]() { manualAdd = (uint8_t)first; };
+      break;
+    case 6:
+      if (pathHashMode < 0 || first < 1 || first > 3) return false;
+      cmd.bytes = {CMD_SET_PATH_HASH_MODE, 0, (uint8_t)(first - 1)};
+      cmd.onOk = [this, first]() { pathHashMode = first - 1; };
+      break;
+    case 7:  // join Public
+    case 8:  // join hashtag
+    case 9:  // remove configured slot
+    case 10: {  // rename private channel without changing key
+      if (!configChannelsReady() || channelBusy()) return false;
+      if (operation == 7 || operation == 8) {
+        slot = freeChannelSlot();
+        if (slot < 0) return false;
+        if (operation == 7) {
+          channelName = "Public";
+          memcpy(secret, PUBLIC_CHANNEL_KEY, 16);
+        } else {
+          if (text.size() < 2 || text.size() > 31 || text[0] != '#' ||
+              !std::all_of(text.begin() + 1, text.end(), [](char b) {
+                return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-';
+              })) return false;
+          channelName = text;
+          hashtagKey(channelName, secret);
+        }
+        if (channelByKey(secret)) return false;
+      } else {
+        slot = first;
+        RChannel *existing = channelByIdx(slot);
+        if (!existing || slot < 0 || slot >= maxChannels) return false;
+        if (operation == 10) {
+          if (existing->kind != CK_PRIVATE || !validConfigName(text) || text[0] == '#') return false;
+          channelName = text;
+          memcpy(secret, existing->secret, 16);
+        }
+      }
+      if (!channelName.empty())
+        for (const auto &ch : channels)
+          if (ch.idx != slot && lowerStr(ch.name) == lowerStr(channelName)) return false;
+      cmd.bytes = {CMD_SET_CHANNEL, (uint8_t)slot};
+      putStr(cmd.bytes, channelName, 32);
+      cmd.bytes.insert(cmd.bytes.end(), secret, secret + 16);
+      break;
+    }
+    default: return false;
+  }
+  configSlot_ = slot;
+  configChannelName_ = channelName;
+  configChannelSecret_.assign(secret, secret + 16);
+  configOperation = operation;
+  configErrorCode = -1;
+  configState = CONFIG_PENDING;
+  queue(std::move(cmd));
+  if (onChange) onChange();
+  return true;
+}
+
+// Apply only a complete response for the requested slot. If the identity
+// changed, discard the native transcript for that slot; Android's previous
+// verified-identity archive remains separate and read-only.
+bool Companion::applyChannelInfo(const uint8_t *d, size_t n, int expectedSlot) {
+  if (n < 34 || d[1] != expectedSlot || expectedSlot < 0 || expectedSlot >= maxChannels) return false;
+  const int idx = d[1];
+  const std::string name = cstr(d + 2, 32);
+  if (!name.empty() && n < 50) return false;
+  auto *old = channelByIdx(idx);
+  const bool changed = !old || old->name != name || (!name.empty() && memcmp(old->secret, d + 34, 16));
+  if (configState == CONFIG_PENDING && configSlot_ == idx && changed) {
+    const std::string id = "c:" + std::to_string(idx);
+    convs.erase(std::remove_if(convs.begin(), convs.end(), [&](const Conv &cv) { return cv.id == id; }), convs.end());
+    heardBuf_.erase(std::remove_if(heardBuf_.begin(), heardBuf_.end(), [idx](const Heard &heard) {
+      return !heard.dm && heard.chIdx == idx;
+    }), heardBuf_.end());
+  }
+  channels.erase(std::remove_if(channels.begin(), channels.end(), [idx](const RChannel &ch) { return ch.idx == idx; }), channels.end());
+  if (!name.empty()) {
+    RChannel ch;
+    ch.idx = idx;
+    ch.name = name;
+    memcpy(ch.secret, d + 34, 16);
+    ch.kind = classify(name, ch.secret);
+    channels.push_back(ch);
+    std::sort(channels.begin(), channels.end(), [](const RChannel &a, const RChannel &b) { return a.idx < b.idx; });
+    channelConv(idx, name);
+  } else {
+    const std::string id = "c:" + std::to_string(idx);
+    convs.erase(std::remove_if(convs.begin(), convs.end(), [&](const Conv &cv) { return cv.id == id; }), convs.end());
+  }
+  channelReadMask_ |= uint64_t{1} << idx;
+  return true;
+}
+
 // ---------------------------------------------------------------- my radio
 void Companion::setName(const std::string &name0) {
   std::string name = name0.substr(0, 31);
@@ -1343,7 +1522,7 @@ std::string Companion::nameForHop(const std::string &hopHex) {
 }
 
 void Companion::frame(const uint8_t *d, size_t n) {
-  if (!n) return;
+  if (!n || (state == R_ERROR && configLocked)) return;
   uint8_t code = d[0];
   bool expecting = inFlight_ && !outbox_.empty();
   Kind k = expecting ? outbox_.front().kind : K_BATT;
@@ -1548,6 +1727,42 @@ void Companion::frame(const uint8_t *d, size_t n) {
     return;
   }
 
+  if (k == K_CONFIG || k == K_CONFIG_READ) {
+    if (k == K_CONFIG) {
+      if (code == RESP_OK) {
+        if (configSlot_ >= 0) {
+          // Prioritize readback over any commands queued by asynchronous pushes.
+          // Do not publish a new channel identity until the radio returns it.
+          Cmd read;
+          read.kind = K_CONFIG_READ;
+          read.arg = configSlot_;
+          read.bytes = {CMD_GET_CHANNEL, (uint8_t)configSlot_};
+          outbox_.insert(outbox_.begin() + 1, std::move(read));
+        } else {
+          auto accepted = outbox_.front().onOk;
+          if (accepted) accepted();
+          finishConfig(CONFIG_ACCEPTED);
+        }
+      } else if (code == RESP_ERR) {
+        finishConfig(CONFIG_REJECTED, n >= 2 ? d[1] : -1);
+      } else {
+        finishConfig(CONFIG_UNEXPECTED);
+      }
+    } else {
+      const bool parsed = code == RESP_CHANNEL_INFO && applyChannelInfo(d, n, configSlot_);
+      auto *actual = parsed ? channelByIdx(configSlot_) : nullptr;
+      const bool match = parsed && (configChannelName_.empty() ? !actual :
+          actual && actual->name == configChannelName_ &&
+          configChannelSecret_.size() == 16 && !memcmp(actual->secret, configChannelSecret_.data(), 16));
+      if (!parsed) finishConfig(CONFIG_UNEXPECTED, code == RESP_ERR && n >= 2 ? d[1] : -1);
+      else finishConfig(match ? CONFIG_VERIFIED : CONFIG_MISMATCH);
+      if (parsed) markDuplicates();
+    }
+    done();
+    if (onChange) onChange();
+    return;
+  }
+
   switch (code) {
     case RESP_DEVICE_INFO:
       if (n >= 2) fwCode = d[1];
@@ -1613,27 +1828,10 @@ void Companion::frame(const uint8_t *d, size_t n) {
       break;
     }
     case RESP_CHANNEL_INFO:
-      if (n >= 2 + 32) {
-        int idx = d[1];
-        std::string name = cstr(d + 2, 32);
-        channels.erase(std::remove_if(channels.begin(), channels.end(), [idx](const RChannel &c) { return c.idx == idx; }), channels.end());
-        if (!name.empty()) {
-          RChannel ch;
-          ch.idx = idx;
-          ch.name = name;
-          if (n >= 2 + 32 + 16) memcpy(ch.secret, d + 34, 16);
-          ch.kind = classify(name, ch.secret);
-          channels.push_back(ch);
-          std::sort(channels.begin(), channels.end(), [](const RChannel &a, const RChannel &b) { return a.idx < b.idx; });
-          channelConv(idx, name);
-        } else {  // an empty slot: no chat for it (one was left behind when a slot emptied outside a remove)
-          std::string id = "c:" + std::to_string(idx);
-          convs.erase(std::remove_if(convs.begin(), convs.end(), [&](const Conv &c) { return c.id == id; }), convs.end());
-        }
-      }
+      if (k == K_CHANNEL) applyChannelInfo(d, n, outbox_.front().arg);
       done();  // first: the last slot read makes channelsReady() true for the duplicate check
       markDuplicates();
-      if (channelsReady() && onChange) onChange();  // not once per slot while the whole list is read
+      if (channelsReady() && onChange) onChange();
       break;
     case RESP_CURR_TIME:
       if (n >= 5 && onRadioTime) onRadioTime(u32(d + 1));

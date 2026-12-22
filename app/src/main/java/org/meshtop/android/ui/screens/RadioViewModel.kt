@@ -88,7 +88,8 @@ data class RadioSnapshot(
     val historyRadioKey: String = "",
     val historyRadioName: String = "",
     val historyReady: Boolean = false,
-    val historyCanClear: Boolean = false
+    val historyCanClear: Boolean = false,
+    val radioConfig: RadioConfigSnapshot = RadioConfigSnapshot()
 )
 
 private sealed interface HistoryCommand {
@@ -609,6 +610,16 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         queued
     }
 
+    /** Recheck identity, current values and channel configuration before a manual write. */
+    internal fun configureRadio(request: RadioConfigRequest, expected: RadioSnapshot): Boolean = synchronized(nativeLock) {
+        if (nativeClosed || !linkReady) return@synchronized false
+        val live = readLiveSnapshotLocked()
+        if (!request.validFor(live) || !sameRadioConfigTarget(expected, live)) return@synchronized false
+        val queued = NativeMeshCore.nativeConfigure(nativeHandle, request.operation.wireCode, request.text, request.first, request.second)
+        publishSnapshotLocked(readLiveSnapshotLocked())
+        queued
+    }
+
     fun sendText(conversationId: String, text: String): Boolean = synchronized(nativeLock) {
         val conversation = _snapshot.value.conversations.singleOrNull { it.id == conversationId && it.sendAvailable }
             ?: return@synchronized false
@@ -887,7 +898,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         scheduleHistoryLocked()
         val slot = visibleHistoryKey?.let { historySlots[it] }
         val ready = slot?.loaded == true
-        val canSend = ready && identified && live.stateName == "Connected" && key == visibleHistoryKey
+        val canSend = ready && identified && live.stateName == "Connected" && key == visibleHistoryKey &&
+            live.radioConfig.state != RadioConfigState.PENDING
         val conversations = if (ready && slot != null) slot.archive.conversations.map { conversation ->
             val title = if (canSend) currentChatTitle(conversation, live) else null
             conversation.copy(title = title ?: conversation.title, sendAvailable = title != null)
@@ -1013,7 +1025,30 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             radioSession = root.optLong("radioSession"),
             advertState = AdvertSendState.entries.getOrNull(root.optInt("advertState")) ?: AdvertSendState.IDLE,
             advertFlood = root.optBoolean("advertFlood"),
-            advertErrorCode = root.optInt("advertErrorCode", -1)
+            advertErrorCode = root.optInt("advertErrorCode", -1),
+            radioConfig = root.optJSONObject("radioConfig")?.let { cfg ->
+                RadioConfigSnapshot(
+                    valid = cfg.optBoolean("valid"),
+                    available = cfg.optBoolean("available"),
+                    locked = cfg.optBoolean("locked"),
+                    state = RadioConfigState.entries.getOrNull(cfg.optInt("state")) ?: RadioConfigState.IDLE,
+                    operation = RadioConfigOperation.entries.firstOrNull { it.wireCode == cfg.optInt("operation") },
+                    errorCode = cfg.optInt("errorCode", -1),
+                    model = cfg.optString("model"),
+                    firmwareCode = cfg.optInt("firmwareCode"),
+                    frequencyMHz = cfg.optDouble("frequencyMHz", 0.0),
+                    bandwidthKHz = cfg.optDouble("bandwidthKHz", 0.0),
+                    spreadingFactor = cfg.optInt("spreadingFactor"),
+                    codingRate = cfg.optInt("codingRate"),
+                    txPower = cfg.optInt("txPower"),
+                    maxTxPower = cfg.optInt("maxTxPower"),
+                    locationPolicy = cfg.optInt("locationPolicy", -1),
+                    manualAdd = cfg.optInt("manualAdd", -1),
+                    pathHashMode = cfg.optInt("pathHashMode", -1),
+                    maxChannels = cfg.optInt("maxChannels"),
+                    channelsReady = cfg.optBoolean("channelsReady")
+                )
+            } ?: RadioConfigSnapshot()
         )
     }.onSuccess {
         _snapshotParseError.value = "None"
