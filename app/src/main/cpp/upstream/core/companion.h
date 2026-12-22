@@ -16,6 +16,10 @@ namespace st {
 enum RadioState : uint8_t { R_OFF = 0, R_SCANNING, R_CONNECTING, R_PAIRING, R_SYNCING, R_READY, R_ERROR };
 // Local command outcome, not remote delivery or proof of an actual RF transmission.
 enum AdvertSendState : uint8_t { ADVERT_IDLE = 0, ADVERT_PENDING, ADVERT_ACCEPTED, ADVERT_REJECTED, ADVERT_TIMEOUT, ADVERT_DISCONNECTED, ADVERT_UNEXPECTED };
+enum ConfigState : uint8_t {
+  CONFIG_IDLE, CONFIG_PENDING, CONFIG_ACCEPTED, CONFIG_VERIFIED, CONFIG_REJECTED,
+  CONFIG_TIMEOUT, CONFIG_DISCONNECTED, CONFIG_UNEXPECTED, CONFIG_MISMATCH
+};
 const char *radioStateName(RadioState s);
 
 enum ContactType : uint8_t { CT_NONE = 0, CT_CHAT = 1, CT_REPEATER = 2, CT_ROOM = 3, CT_SENSOR = 4 };
@@ -225,6 +229,13 @@ class Companion {
   bool statsUnsupported = false;
   DiscoverRun discovery;
   bool selfInfoValid = false;
+  ConfigState configState = CONFIG_IDLE;
+  int configOperation = 0, configErrorCode = -1;
+  bool configLocked = false;
+  bool configAvailable() const;
+  bool configChannelsReady() const;
+  // Android settings: one confirmed command at a time; a channel change also reads its slot back.
+  bool configure(int operation, const std::string &text, int first, int second);
   AdvertSendState advertState = ADVERT_IDLE;
   bool advertFlood = false;
   int advertErrorCode = -1;
@@ -330,7 +341,7 @@ class Companion {
  private:
   enum Kind : uint8_t {
     K_QUERY, K_APPSTART, K_TIME, K_CONTACTS, K_CHANNEL, K_SYNC, K_SEND_CH, K_SEND_DM, K_ADVERT, K_BATT,
-    K_SIMPLE, K_SET_CHANNEL, K_LOGIN, K_STATUS, K_TRACE, K_STATS, K_DISCOVER, K_NEIGH, K_CLI, K_PATHDISC, K_GETTIME
+    K_SIMPLE, K_SET_CHANNEL, K_LOGIN, K_STATUS, K_TRACE, K_STATS, K_DISCOVER, K_NEIGH, K_CLI, K_PATHDISC, K_GETTIME, K_CONFIG, K_CONFIG_READ
   };
   struct Cmd {
     std::vector<uint8_t> bytes;
@@ -344,6 +355,12 @@ class Companion {
     std::function<void()> onOk;
   };
   std::deque<Cmd> outbox_;
+  uint64_t channelReadMask_ = 0;
+  int configSlot_ = -1;
+  std::string configChannelName_;
+  std::vector<uint8_t> configChannelSecret_;
+  bool applyChannelInfo(const uint8_t *d, size_t n, int expectedSlot);
+  void finishConfig(ConfigState result, int error = -1);
   uint64_t nextClientMessageSequence_ = 0;
   bool dupWarned_ = false;  // duplicate channels already pointed out since connecting
   void markDuplicates();

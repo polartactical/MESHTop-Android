@@ -45,6 +45,7 @@ import org.meshtop.android.ui.screens.MessageConversationScreen
 import org.meshtop.android.ui.screens.conversationSelectionKey
 import org.meshtop.android.ui.screens.LegacyChatHistoryDialog
 import org.meshtop.android.ui.screens.RadioContact
+import org.meshtop.android.ui.screens.RadioConfigurationScreen
 import org.meshtop.android.ui.screens.RadioSnapshot
 import org.meshtop.android.ui.screens.AdvertSendState
 import org.meshtop.android.ui.screens.LiveMapScreen
@@ -405,6 +406,7 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
     var legacyOpen by remember { mutableStateOf(false) }
     var selectedConversationId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedContactKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var radioSettingsOpen by rememberSaveable { mutableStateOf(false) }
     val menuListState = rememberLazyListState()
     var connectionAction by rememberSaveable { mutableStateOf<String?>(null) }
     fun requestConnectionAction(action: String) {
@@ -418,9 +420,15 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
 
     // System edge swipe / Back button follows the same path as the visible
     // in-screen arrows, without leaving MESH or disconnecting the companion.
-    BackHandler(enabled = selectedContact != null || selectedConversation != null) {
-        if (selectedContact != null) selectedContactKey = null
+    BackHandler(enabled = radioSettingsOpen || selectedContact != null || selectedConversation != null) {
+        if (radioSettingsOpen) radioSettingsOpen = false
+        else if (selectedContact != null) selectedContactKey = null
         else selectedConversationId = null
+    }
+
+    if (radioSettingsOpen) {
+        RadioConfigurationScreen(snapshot, vm, onBack = { radioSettingsOpen = false })
+        return
     }
 
     if (selectedContact != null) {
@@ -493,6 +501,11 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
                     }
                     HorizontalDivider(color = Muted.copy(alpha = 0.25f), modifier = Modifier.padding(vertical = 4.dp))
                     AdvertControls(snapshot, vm)
+                    OutlinedButton(onClick = { radioSettingsOpen = true }) {
+                        Icon(Icons.Default.Settings, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Radio settings")
+                    }
                 }
             }
         }

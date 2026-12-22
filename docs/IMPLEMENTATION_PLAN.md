@@ -55,9 +55,10 @@
 - PR #32: messaging improvements; Unicode emoji picker, validated 150-byte composer, per-link drafts, delivery/relay details, copy/insert actions and explicit current-link retry. Merged; user reported most features working.
 - PR #33: explicit direct-message share of the connected radio's reported location into a reviewed draft; compact advert dialog with pinned direct/flood actions. Tested and merged.
 - PR #34 (0.4.0-34): named map favorite groups, existing favorites preserved, multi-group membership, local management and persistent group filters in the map overlay. Merged.
-- PR #35 (0.4.0-35): verified public-key chat history, replay deduplication, persistent read/delivery/relay state, destination-scoped drafts, local clear with bounded replay suppression and isolated read-only legacy history. Device acceptance pending.
-- PR #36 starts 0.4.1-36: general MeshCore settings, separate from app settings. Read live radio capabilities/settings, then implement supported name, location/policy, time, regional radio presets and channel management with validation, explicit apply and result handling. Stage potentially disruptive changes behind confirmation and hardware testing.
+- PR #35 (0.4.0-35): verified public-key chat history, replay deduplication, persistent read/delivery/relay state, destination-scoped drafts, local clear with bounded replay suppression and isolated read-only legacy history. Partially tested on device and merged; full history stress/replay acceptance remains pending.
+- PR #36 (0.4.1-36): MESH → Radio settings, separate from app preferences. Read reported RF/firmware capabilities and channel slots; explicit confirmed identity, stored position/sharing policy, clock, contact auto-add, supported path hash size, Public/hashtag join, private-channel rename and confirmed removal. Channel writes require a complete slot list and matching read-back. RF parameters are read-only for this increment; regional presets, private-key creation/import/export and other potentially disruptive changes are deferred until hardware validation.
 - PR #37 (0.4.1-37): continue landscape and accessibility improvements.
+- PR #38: About section, launcher icon and rebranding after a final name is approved (MeshAtlas is not a candidate). Preserve application ID, update compatibility and upstream credits.
 
 ## Deferred
 - Encrypted chat storage, export/backup, and explicitly reviewed legacy-history migration remain deferred. The old name-keyed archive remains browseable, not automatically merged.
