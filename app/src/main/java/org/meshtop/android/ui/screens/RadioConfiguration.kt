@@ -3,7 +3,10 @@ package org.meshtop.android.ui.screens
 import kotlin.math.roundToInt
 
 /** Values mirror the native command outcomes. ACCEPTED is an OK response, not a read-back. */
-enum class RadioConfigState { IDLE, PENDING, ACCEPTED, VERIFIED, REJECTED, TIMEOUT, DISCONNECTED, UNEXPECTED, MISMATCH }
+enum class RadioConfigState {
+    IDLE, PENDING, ACCEPTED, VERIFIED, REJECTED, TIMEOUT, DISCONNECTED, UNEXPECTED, MISMATCH,
+    CLOCK_CURRENT, CLOCK_AHEAD, CLOCK_DIFFERENT
+}
 
 enum class RadioConfigOperation(val wireCode: Int, val label: String) {
     NAME(1, "Advertised name"), POSITION(2, "Stored radio position"),
@@ -32,8 +35,14 @@ data class RadioConfigSnapshot(
     val manualAdd: Int = -1,
     val pathHashMode: Int = -1,
     val maxChannels: Int = 0,
-    val channelsReady: Boolean = false
-)
+    val channelsReady: Boolean = false,
+    val clockSampleValid: Boolean = false,
+    val clockRadioSeconds: Long = 0,
+    val clockPhoneSeconds: Long = 0
+) {
+    // This is the sampled difference, not a continuously measured clock.
+    val clockOffsetSeconds: Long? get() = if (clockSampleValid) clockRadioSeconds - clockPhoneSeconds else null
+}
 
 internal fun validRadioConfigName(value: String): Boolean {
     if (value.isBlank() || value.toByteArray(Charsets.UTF_8).size > 31) return false

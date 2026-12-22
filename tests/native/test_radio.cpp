@@ -26,6 +26,10 @@ struct FakeRadio {
   bool dropNextOk = false;  // the radio saves the channel but its "OK" never arrives
   bool rejectNextAdvert = false;
   bool dropNextAdvertReply = false;
+  uint32_t clockSeconds = 1794800000U;
+  int clockReads = 0, clockWrites = 0;
+  bool advanceBeforeClockSet = false;
+  bool dropNextClockRead = false;
   std::vector<std::vector<uint8_t>> adverts;
   std::deque<std::vector<uint8_t>> toRadio;
   Companion *c = nullptr;
@@ -52,9 +56,27 @@ struct FakeRadio {
         reply({2});
         reply({4, 0, 0, 0, 0});
         break;
-      case 5:
-        reply({9, 0x00, 0x10, 0xFA, 0x6A});
+      case 5: {  // read RTC
+        ++clockReads;
+        if (dropNextClockRead) { dropNextClockRead = false; break; }
+        std::vector<uint8_t> response = {9};
+        for (int i = 0; i < 4; ++i) response.push_back((uint8_t)(clockSeconds >> (8 * i)));
+        reply(response);
         break;
+      }
+      case 6: {  // firmware forbids a backward RTC update
+        ++clockWrites;
+        if (f.size() != 5) { reply({1, 6}); break; }
+        uint32_t requested = 0;
+        for (int i = 0; i < 4; ++i) requested |= (uint32_t)f[i + 1] << (8 * i);
+        if (advanceBeforeClockSet) {
+          clockSeconds = requested + 5;
+          advanceBeforeClockSet = false;
+        }
+        if (requested < clockSeconds) reply({1, 6});
+        else { clockSeconds = requested; reply({0}); }
+        break;
+      }
       case 10:
         reply({10});
         break;
@@ -109,7 +131,67 @@ struct FakeRadio {
 
 static int64_t T = 1794800000000LL;
 
+static void clockRegression() {
+  int64_t phoneNow = T;
+  Companion c;
+  FakeRadio r;
+  r.c = &c;
+  c.nowMs = [&] { return phoneNow; };
+  c.clockValid = [] { return true; };
+  c.write = [&](const std::vector<uint8_t> &f) { r.toRadio.push_back(f); };
+  const uint32_t phoneSeconds = (uint32_t)(phoneNow / 1000);
+  r.clockSeconds = phoneSeconds - 60;
+  c.connected();
+  r.run();
+  check(c.state == R_READY && r.clockReads == 2 && r.clockWrites == 1 &&
+        r.clockSeconds == phoneSeconds && c.clockSampleValid, "startup reads before forward-only sync, then reads back");
+
+  int writes = r.clockWrites;
+  r.clockSeconds = phoneSeconds + 30;
+  check(c.configure(4, "", 0, 0), "queue manual clock check");
+  r.run();
+  check(c.configState == CONFIG_CLOCK_AHEAD && r.clockWrites == writes &&
+        c.clockRadioSeconds - c.clockPhoneSeconds == 30 && c.configAvailable(), "ahead clock left unchanged");
+
+  r.clockSeconds = phoneSeconds - 1;
+  check(c.configure(4, "", 0, 0), "queue near-equal clock check");
+  r.run();
+  check(c.configState == CONFIG_CLOCK_CURRENT && r.clockWrites == writes, "within two seconds, no write");
+
+  r.clockSeconds = phoneSeconds - 35;
+  check(c.configure(4, "", 0, 0), "queue behind clock sync");
+  r.run();
+  ++writes;
+  check(c.configState == CONFIG_VERIFIED && r.clockWrites == writes &&
+        c.clockRadioSeconds == phoneSeconds, "behind clock advanced and read back");
+
+  r.clockSeconds = phoneSeconds - 35;
+  r.advanceBeforeClockSet = true;
+  check(c.configure(4, "", 0, 0), "queue clock sync with simulated RTC advance");
+  r.run();
+  ++writes;
+  check(c.configState == CONFIG_CLOCK_AHEAD && c.configErrorCode == 6 &&
+        r.clockWrites == writes && r.clockSeconds == phoneSeconds + 5 &&
+        c.configAvailable(), "error 6 triggers one read-back, not a retry");
+
+  // Startup must also skip writing into a radio whose clock is already ahead.
+  c.disconnected();
+  c.connected();
+  r.run();
+  check(c.state == R_READY && r.clockWrites == writes &&
+        c.clockRadioSeconds - c.clockPhoneSeconds == 5, "reconnect does not set clock backwards");
+
+  r.dropNextClockRead = true;
+  check(c.configure(4, "", 0, 0), "queue clock check with missing response");
+  r.run();
+  phoneNow += 9000;
+  c.tick();
+  check(c.configState == CONFIG_TIMEOUT && c.configLocked && r.clockWrites == writes &&
+        !c.configure(4, "", 0, 0), "clock read timeout is uncertain, requires reconnect and sends no write");
+}
+
 int main() {
+  clockRegression();
   Companion c;
   FakeRadio r;
   r.c = &c;

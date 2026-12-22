@@ -13,6 +13,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import java.text.DateFormat
+import java.util.Date
 import java.util.Locale
 
 private data class PendingConfirmation(
@@ -38,10 +40,15 @@ private fun channelKind(kind: Int) = when (kind) {
 
 private fun RadioConfigSnapshot.resultText(): String = when (state) {
     RadioConfigState.IDLE -> ""
-    RadioConfigState.PENDING -> "Saving to radio…"
+    RadioConfigState.PENDING -> if (operation == RadioConfigOperation.CLOCK) "Checking radio clock…" else "Saving to radio…"
     RadioConfigState.ACCEPTED -> "Radio accepted the setting. Reconnect to verify persistence."
-    RadioConfigState.VERIFIED -> "Saved and verified on radio."
-    RadioConfigState.REJECTED -> "Radio rejected the command" + if (errorCode >= 0) " (error $errorCode)." else "."
+    RadioConfigState.VERIFIED -> if (operation == RadioConfigOperation.CLOCK) "Clock synchronized and read back." else "Saved and verified on radio."
+    RadioConfigState.REJECTED -> if (operation == RadioConfigOperation.CLOCK && errorCode == 6)
+        "Clock write rejected (error 6). Check the sampled clock difference."
+    else "Radio rejected the command" + if (errorCode >= 0) " (error $errorCode)." else "."
+    RadioConfigState.CLOCK_CURRENT -> "Clocks agree within 2 seconds. No further clock adjustment needed."
+    RadioConfigState.CLOCK_AHEAD -> "Radio clock is ahead of the phone. MeshCore does not allow setting it backwards."
+    RadioConfigState.CLOCK_DIFFERENT -> "Read-back shows the clocks still differ. No further adjustment was attempted."
     RadioConfigState.TIMEOUT -> "No reply. Result uncertain; reconnect."
     RadioConfigState.DISCONNECTED -> "Connection lost before confirmation. Reconnect to check."
     RadioConfigState.UNEXPECTED -> "Unexpected reply. Result uncertain; reconnect."
@@ -232,9 +239,21 @@ private fun RadioConfigurationForm(snapshot: RadioSnapshot, vm: RadioViewModel, 
                             } else Text("Path hash size: not reported / unsupported")
                         }
                         val clock = RadioConfigRequest(RadioConfigOperation.CLOCK)
-                        OutlinedButton(onClick = { confirm(clock, "Sync radio clock?",
-                            "Set the connected radio's clock to this phone's current time.") },
-                            enabled = clock.validFor(snapshot)) { Text("Sync radio clock") }
+                        Text("Radio clock", style = MaterialTheme.typography.titleSmall)
+                        val offset = cfg.clockOffsetSeconds
+                        if (offset != null) {
+                            val radioAtCheck = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM)
+                                .format(Date(cfg.clockRadioSeconds * 1000L))
+                            Text("Radio time at last check: $radioAtCheck", style = MaterialTheme.typography.bodySmall)
+                            Text(when {
+                                offset > 0 -> "At last check: radio ${offset}s ahead of phone."
+                                offset < 0 -> "At last check: radio ${-offset}s behind phone."
+                                else -> "At last check: radio and phone matched."
+                            }, style = MaterialTheme.typography.bodySmall)
+                        } else Text("Not checked yet.", style = MaterialTheme.typography.bodySmall)
+                        OutlinedButton(onClick = { confirm(clock, "Check and sync radio clock?",
+                            "Read and compare the clocks. The radio is advanced only if it is more than two seconds behind the phone; no backward time change is attempted.") },
+                            enabled = clock.validFor(snapshot)) { Text("Check / sync radio clock") }
                         feedback(clock.target())
                     }
                 }
@@ -364,8 +383,12 @@ private fun SaveButton(label: String, enabled: Boolean, onClick: () -> Unit) {
 private fun ResultText(cfg: RadioConfigSnapshot) {
     val result = cfg.resultText()
     if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall,
-        color = if (cfg.state in listOf(RadioConfigState.PENDING, RadioConfigState.ACCEPTED, RadioConfigState.VERIFIED))
-            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+        color = when (cfg.state) {
+            RadioConfigState.PENDING, RadioConfigState.ACCEPTED, RadioConfigState.VERIFIED, RadioConfigState.CLOCK_CURRENT ->
+                MaterialTheme.colorScheme.primary
+            RadioConfigState.CLOCK_AHEAD -> MaterialTheme.colorScheme.tertiary
+            else -> MaterialTheme.colorScheme.error
+        })
 }
 
 @Composable

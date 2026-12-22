@@ -1046,7 +1046,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     manualAdd = cfg.optInt("manualAdd", -1),
                     pathHashMode = cfg.optInt("pathHashMode", -1),
                     maxChannels = cfg.optInt("maxChannels"),
-                    channelsReady = cfg.optBoolean("channelsReady")
+                    channelsReady = cfg.optBoolean("channelsReady"),
+                    clockSampleValid = cfg.optBoolean("clockSampleValid"),
+                    clockRadioSeconds = cfg.optLong("clockRadioSeconds"),
+                    clockPhoneSeconds = cfg.optLong("clockPhoneSeconds")
                 )
             } ?: RadioConfigSnapshot()
         )

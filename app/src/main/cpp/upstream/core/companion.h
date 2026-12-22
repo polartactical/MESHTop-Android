@@ -18,7 +18,8 @@ enum RadioState : uint8_t { R_OFF = 0, R_SCANNING, R_CONNECTING, R_PAIRING, R_SY
 enum AdvertSendState : uint8_t { ADVERT_IDLE = 0, ADVERT_PENDING, ADVERT_ACCEPTED, ADVERT_REJECTED, ADVERT_TIMEOUT, ADVERT_DISCONNECTED, ADVERT_UNEXPECTED };
 enum ConfigState : uint8_t {
   CONFIG_IDLE, CONFIG_PENDING, CONFIG_ACCEPTED, CONFIG_VERIFIED, CONFIG_REJECTED,
-  CONFIG_TIMEOUT, CONFIG_DISCONNECTED, CONFIG_UNEXPECTED, CONFIG_MISMATCH
+  CONFIG_TIMEOUT, CONFIG_DISCONNECTED, CONFIG_UNEXPECTED, CONFIG_MISMATCH,
+  CONFIG_CLOCK_CURRENT, CONFIG_CLOCK_AHEAD, CONFIG_CLOCK_DIFFERENT
 };
 const char *radioStateName(RadioState s);
 
@@ -232,6 +233,9 @@ class Companion {
   ConfigState configState = CONFIG_IDLE;
   int configOperation = 0, configErrorCode = -1;
   bool configLocked = false;
+  // Seconds at the last actual clock response (not an extrapolated live clock).
+  bool clockSampleValid = false;
+  int64_t clockRadioSeconds = 0, clockPhoneSeconds = 0;
   bool configAvailable() const;
   bool configChannelsReady() const;
   // Android settings: one confirmed command at a time; a channel change also reads its slot back.
@@ -341,7 +345,8 @@ class Companion {
  private:
   enum Kind : uint8_t {
     K_QUERY, K_APPSTART, K_TIME, K_CONTACTS, K_CHANNEL, K_SYNC, K_SEND_CH, K_SEND_DM, K_ADVERT, K_BATT,
-    K_SIMPLE, K_SET_CHANNEL, K_LOGIN, K_STATUS, K_TRACE, K_STATS, K_DISCOVER, K_NEIGH, K_CLI, K_PATHDISC, K_GETTIME, K_CONFIG, K_CONFIG_READ
+    K_SIMPLE, K_SET_CHANNEL, K_LOGIN, K_STATUS, K_TRACE, K_STATS, K_DISCOVER, K_NEIGH, K_CLI, K_PATHDISC, K_GETTIME, K_CONFIG, K_CONFIG_READ, K_TIME_READ, K_TIME_VERIFY,
+    K_CONFIG_CLOCK_READ, K_CONFIG_CLOCK_SET, K_CONFIG_CLOCK_VERIFY
   };
   struct Cmd {
     std::vector<uint8_t> bytes;
