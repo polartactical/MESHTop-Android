@@ -57,7 +57,7 @@
 - PR #34 (0.4.0-34): named map favorite groups, existing favorites preserved, multi-group membership, local management and persistent group filters in the map overlay. Merged.
 - PR #35 (0.4.0-35): verified public-key chat history, replay deduplication, persistent read/delivery/relay state, destination-scoped drafts, local clear with bounded replay suppression and isolated read-only legacy history. Partially tested on device and merged; full history stress/replay acceptance remains pending.
 - PR #36 (0.4.1-36): MESH → Radio settings, separate from app preferences. Read reported RF/firmware capabilities and channel slots; explicit confirmed identity, stored position/sharing policy, clock, contact auto-add, supported path hash size, Public/hashtag join, private-channel rename and confirmed removal. Channel writes require a complete slot list and matching read-back. RF parameters are read-only for this increment; regional presets, private-key creation/import/export and other potentially disruptive changes are deferred until hardware validation.
-- PR #37 (0.4.1-37): continue landscape and accessibility improvements.
+- PR #37 (0.4.1-37): radio settings inline editors, prefilled text fields and selection inputs with an independent Save button beneath each field/group. Normal field edits no longer require an extra edit dialog; sensitive/destructive actions retain confirmation. Scrollable layout and IME inset support; broader landscape/accessibility review remains pending.
 - PR #38: About section, launcher icon and rebranding after a final name is approved (MeshAtlas is not a candidate). Preserve application ID, update compatibility and upstream credits.
 
 ## Deferred
