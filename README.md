@@ -172,6 +172,16 @@ Manual device validation (not built or tested by the contributor):
 - Repeat in landscape, with gesture and button navigation, and with the keyboard closed. The app navigation must return and Radio settings inputs should remain reachable when editing.
 - Check map, feed, settings, and Back navigation after dismissing the keyboard; keep existing app chrome when it is closed.
 
+## Compact landscape MESH and settings (0.4.1-41)
+
+The landscape/short-window MESH screen starts with Bluetooth details collapsed when connected, showing connection state, radio identity, a Bluetooth expansion button and quick actions for Send advert and Radio settings. The full scan, stop, disconnect, reconnect, candidate list and recovery details remain available on expansion; a disconnected radio starts with these details expanded. Portrait retains the expanded default. The conversation and contact lists use the existing scrollable layout. The application settings cog is fixed at the bottom of the landscape navigation rail, independent of its scrollable tabs. The keyboard still hides global navigation while editing.
+
+Manual device validation (not built or tested by the contributor):
+- With a connected radio, rotate to landscape and open MESH: check that conversations are reachable without the expanded Bluetooth panel occupying the page, and both quick actions are reachable.
+- Expand/collapse Bluetooth, scan for radios, and verify candidate selection, stop, reconnect/disconnect confirmations and automatic expansion when disconnected.
+- Tap the pinned application settings cog, return using Back, then open Radio settings from MESH. Scroll the navigation rail to check all destinations, including STATUS.
+- Rotate back to portrait, open a channel/direct conversation and type with the keyboard; check the PR #40 composer layout and navigation restoration.
+
 ## Protocol regression test
 On a host with a C++20 compiler:
 

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.widget.Toast
 import android.os.Build
 import androidx.activity.compose.BackHandler
@@ -25,11 +26,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -127,9 +130,10 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
         // remaining system-bar padding below, so a child screen must not
         // reserve another IME-sized gap. adjustResize prevents window panning.
         val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         BoxWithConstraints(Modifier.fillMaxSize().background(Ink).imePadding()) {
             val shortWindow = maxHeight < 420.dp
-            val useRail = !imeVisible && (maxWidth >= 600.dp || (shortWindow && maxWidth >= 480.dp))
+            val useRail = !imeVisible && (landscape || maxWidth >= 600.dp || (shortWindow && maxWidth >= 480.dp))
             Scaffold(containerColor = Ink, bottomBar = {
                 if (!imeVisible && !useRail) {
                     NavigationBar(containerColor = Panel) {
@@ -155,13 +159,12 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                                 tabs.forEachIndexed { index, tab ->
                                     NavigationRailItem(selected = selected == tab, onClick = { selected = tab }, icon = { NavigationTabIcon(icons[index], tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
                                 }
-                                if (shortWindow || preferences.compactHeader) {
-                                    NavigationRailItem(
-                                        selected = selected == "SETTINGS", onClick = openSettings,
-                                        icon = { Icon(Icons.Default.Settings, contentDescription = "Application settings") },
-                                        label = { Text("SETTINGS", fontSize = 9.sp) }, alwaysShowLabel = false
-                                    )
-                                }
+                            }
+                            // Keep app settings fixed outside the rail's scrollable destinations.
+                            HorizontalDivider(modifier = Modifier.width(40.dp), color = Muted.copy(alpha = 0.25f))
+                            IconButton(onClick = openSettings, modifier = Modifier.size(48.dp)) {
+                                Icon(Icons.Default.Settings, contentDescription = "Application settings",
+                                    tint = if (selected == "SETTINGS") Color.White else Teal)
                             }
                         }
                     }
@@ -171,11 +174,12 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                         // While typing, save vertical space for the active page;
                         // its own header/Back button stays in the visible area.
                         if (!imeVisible && !shortWindow && !preferences.compactHeader) {
-                            Header(onSettings = openSettings, settingsOpen = selected == "SETTINGS")
+                            Header(onSettings = openSettings, settingsOpen = selected == "SETTINGS" || useRail)
                             Spacer(Modifier.height(if (useRail) 18.dp else 14.dp))
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
-                            MainPage(selected, vm, watches, settings, preferences, offlineMaps, openSettings, closeSettings)
+                            MainPage(selected, vm, watches, settings, preferences, offlineMaps, openSettings, closeSettings,
+                                compactMesh = landscape || (shortWindow && !imeVisible))
                         }
                     }
                 }
@@ -221,11 +225,12 @@ private fun MainPage(
     preferences: AppPreferences,
     offlineMaps: OfflineMapPackViewModel,
     openSettings: () -> Unit,
-    closeSettings: () -> Unit
+    closeSettings: () -> Unit,
+    compactMesh: Boolean
 ) {
     when (page) {
         "SETTINGS" -> AppSettingsScreen(settings, offlineMaps, watches, vm, closeSettings)
-        "MESH" -> RadioScreen(vm, preferences.confirmConnectionActions)
+        "MESH" -> RadioScreen(vm, preferences.confirmConnectionActions, compactMesh)
         "STATUS" -> DiagnosticsScreen(vm, preferences.showRecentProtocolEvents, openSettings)
         "MAP" -> LiveMapScreen(vm, settings, offlineMaps)
         "FEED" -> PacketFeedScreen(vm, preferences.openSavedAnalytics)
@@ -401,7 +406,7 @@ private fun DiagnosticCard(title: String, rows: List<Pair<String, String>>) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
+private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, compactLayout: Boolean) {
     val devices by vm.devices.collectAsState()
     val scanning by vm.scanning.collectAsState()
     val transport by vm.transportState.collectAsState()
@@ -415,6 +420,13 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
     var selectedContactKey by rememberSaveable { mutableStateOf<String?>(null) }
     var radioSettingsOpen by rememberSaveable { mutableStateOf(false) }
     val menuListState = rememberLazyListState()
+    val connected = snapshot.stateName == "Connected"
+    // Start compact when connected in landscape. An explicit expansion lasts
+    // until the layout or connection state changes; disconnected setup opens by default.
+    var connectionExpandedOverride by rememberSaveable(compactLayout, connected) {
+        mutableStateOf<Boolean?>(null)
+    }
+    val connectionExpanded = connectionExpandedOverride ?: (!compactLayout || !connected || scanning)
     var connectionAction by rememberSaveable { mutableStateOf<String?>(null) }
     fun requestConnectionAction(action: String) {
         if (confirmConnectionActions) connectionAction = action
@@ -487,39 +499,52 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
         contentPadding = PaddingValues(bottom = 8.dp)
     ) {
-        item(key = "mesh-heading") {
+        if (!compactLayout) item(key = "mesh-heading") {
             Text("MESHCORE COMPANION", color = Teal, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp)
         }
         item(key = "mesh-connection") {
             Surface(color = Panel, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(snapshot.stateName.uppercase(), color = if (snapshot.stateName == "Connected") Teal else Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    Text(transport, color = Color.White, fontSize = 13.sp)
-                    Text(pumpStatus, color = if (pumpStatus.contains("recommended") || pumpStatus.contains("recovering")) Amber else Muted, fontSize = 10.sp)
-                    if (snapshot.deviceName.isNotBlank()) Text(snapshot.deviceName, color = Muted, fontSize = 11.sp)
-                    if (snapshot.selfName.isNotBlank()) Text("Radio identity: ${snapshot.selfName}", color = Muted, fontSize = 11.sp)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Button(onClick = { permissionLauncher.launch(permissions) }, enabled = !scanning) {
-                            Icon(Icons.Default.BluetoothSearching, null); Spacer(Modifier.width(6.dp)); Text("Scan radios")
+                Column(Modifier.padding(if (compactLayout) 8.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(snapshot.stateName.uppercase(), color = if (connected) Teal else Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            val radioLabel = snapshot.selfName.ifBlank { snapshot.deviceName }
+                            if (radioLabel.isNotBlank()) Text(radioLabel, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        OutlinedButton(onClick = vm::stopScan, enabled = scanning) { Text("Stop") }
-                        OutlinedButton(onClick = { requestConnectionAction("Disconnect") }) { Text("Disconnect") }
-                        OutlinedButton(onClick = { requestConnectionAction("Reconnect") }, enabled = ble.deviceAddress != "—" && ble.deviceAddress.isNotBlank()) { Text("Reconnect") }
+                        TextButton(onClick = { connectionExpandedOverride = !connectionExpanded }) {
+                            Text(if (connectionExpanded) "Hide Bluetooth" else "Bluetooth")
+                            Icon(if (connectionExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
+                        }
                     }
-                    HorizontalDivider(color = Muted.copy(alpha = 0.25f), modifier = Modifier.padding(vertical = 4.dp))
-                    AdvertControls(snapshot, vm)
-                    OutlinedButton(onClick = { radioSettingsOpen = true }) {
-                        Icon(Icons.Default.Settings, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Radio settings")
+                    if (connectionExpanded) {
+                        Text(transport, color = Color.White, fontSize = 13.sp)
+                        Text(pumpStatus, color = if (pumpStatus.contains("recommended") || pumpStatus.contains("recovering")) Amber else Muted, fontSize = 10.sp)
+                        if (snapshot.deviceName.isNotBlank() && snapshot.deviceName != snapshot.selfName) Text(snapshot.deviceName, color = Muted, fontSize = 11.sp)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Button(onClick = { permissionLauncher.launch(permissions) }, enabled = !scanning) {
+                                Icon(Icons.Default.BluetoothSearching, null); Spacer(Modifier.width(6.dp)); Text("Scan radios")
+                            }
+                            OutlinedButton(onClick = vm::stopScan, enabled = scanning) { Text("Stop") }
+                            OutlinedButton(onClick = { requestConnectionAction("Disconnect") }) { Text("Disconnect") }
+                            OutlinedButton(onClick = { requestConnectionAction("Reconnect") }, enabled = ble.deviceAddress != "—" && ble.deviceAddress.isNotBlank()) { Text("Reconnect") }
+                        }
+                        HorizontalDivider(color = Muted.copy(alpha = 0.25f), modifier = Modifier.padding(vertical = 4.dp))
+                    } else {
+                        if (scanning) Text("Scanning for radios…", color = Teal, fontSize = 11.sp)
+                        if (pumpStatus.contains("recommended") || pumpStatus.contains("recovering")) {
+                            Text(pumpStatus, color = Amber, fontSize = 11.sp)
+                        }
                     }
+                    AdvertControls(snapshot, vm, compactLayout, onRadioSettings = { radioSettingsOpen = true })
                 }
             }
         }
-        item(key = "mesh-candidates") {
-            Text(if (scanning) "SCANNING FOR MESHCORE COMPANIONS…" else "${devices.size} COMPANION CANDIDATES", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+        if (connectionExpanded) {
+            item(key = "mesh-candidates") {
+                Text(if (scanning) "SCANNING FOR MESHCORE COMPANIONS…" else "${devices.size} COMPANION CANDIDATES", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+            }
+            items(devices, key = { "device:${it.address}" }) { radio -> RadioRow(radio) { vm.connect(radio.address, radio.name) } }
         }
-        items(devices, key = { "device:${it.address}" }) { radio -> RadioRow(radio) { vm.connect(radio.address, radio.name) } }
         item(key = "mesh-conversations-heading") {
             SectionLabel("CONVERSATIONS · ${snapshot.conversations.size}")
             if (snapshot.historyRadioKey.isNotBlank()) Text(
@@ -603,7 +628,7 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
             item(key = "mesh-channels-heading") { SectionLabel("CHANNELS") }
             items(snapshot.channels, key = { "channel:${it.index}" }) { channel -> InfoRow(channel.name, "Radio slot ${channel.index}", null) }
         }
-        item(key = "mesh-pairing-help") {
+        if (connectionExpanded) item(key = "mesh-pairing-help") {
             Text("Pairing is handled by Android's system Bluetooth UI. If prompted, enter the radio's BLE PIN (MeshCore default: 123456 unless changed).", color = Muted, fontSize = 10.sp)
         }
     }
@@ -629,8 +654,9 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean) {
 }
 
 /** One manual advert, with the mode selected explicitly on each request. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AdvertControls(snapshot: RadioSnapshot, vm: RadioViewModel) {
+private fun AdvertControls(snapshot: RadioSnapshot, vm: RadioViewModel, compactLayout: Boolean, onRadioSettings: () -> Unit) {
     // Do not carry a pending broadcast confirmation to a different companion link.
     var choosing by remember(snapshot.radioSession, snapshot.selfKey) { mutableStateOf(false) }
     var requestError by remember(snapshot.radioSession, snapshot.selfKey) { mutableStateOf("") }
@@ -646,14 +672,21 @@ private fun AdvertControls(snapshot: RadioSnapshot, vm: RadioViewModel) {
         AdvertSendState.DISCONNECTED -> "$mode advert interrupted by disconnect · transmission unknown"
         AdvertSendState.UNEXPECTED -> "$mode advert received an unexpected response · transmission unknown"
     }
-    Button(
-        enabled = enabled,
-        onClick = { requestError = ""; choosing = true },
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Icon(Icons.Default.Router, contentDescription = null)
-        Spacer(Modifier.width(6.dp))
-        Text("Send advert")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Button(
+            enabled = enabled,
+            onClick = { requestError = ""; choosing = true },
+            modifier = if (compactLayout) Modifier else Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Router, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Send advert")
+        }
+        OutlinedButton(onClick = onRadioSettings) {
+            Icon(Icons.Default.Settings, contentDescription = null)
+            Spacer(Modifier.width(6.dp))
+            Text("Radio settings")
+        }
     }
     status?.let {
         Text(it, fontSize = 11.sp, color = when (snapshot.advertState) {
