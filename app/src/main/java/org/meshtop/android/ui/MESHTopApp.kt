@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -122,11 +123,15 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Teal, background = Ink, surface = Panel, onBackground = Color.White, onSurface = Color.White)) {
-        BoxWithConstraints(Modifier.fillMaxSize().background(Ink)) {
+        // The root alone reserves the keyboard inset. Scaffold consumes its
+        // remaining system-bar padding below, so a child screen must not
+        // reserve another IME-sized gap. adjustResize prevents window panning.
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        BoxWithConstraints(Modifier.fillMaxSize().background(Ink).imePadding()) {
             val shortWindow = maxHeight < 420.dp
-            val useRail = maxWidth >= 600.dp || (shortWindow && maxWidth >= 480.dp)
+            val useRail = !imeVisible && (maxWidth >= 600.dp || (shortWindow && maxWidth >= 480.dp))
             Scaffold(containerColor = Ink, bottomBar = {
-                if (!useRail) {
+                if (!imeVisible && !useRail) {
                     NavigationBar(containerColor = Panel) {
                         tabs.forEachIndexed { index, tab ->
                             NavigationBarItem(selected = selected == tab, onClick = { selected = tab }, icon = { NavigationTabIcon(icons[index], tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
@@ -162,8 +167,10 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                     }
                     // Keep MainPage at one composition location when changing window size,
                     // so a rotation doesn't swap out the entire screen or its Back handler.
-                    Column(Modifier.weight(1f).fillMaxHeight().padding(if (shortWindow) 8.dp else if (useRail) 18.dp else 14.dp)) {
-                        if (!shortWindow && !preferences.compactHeader) {
+                    Column(Modifier.weight(1f).fillMaxHeight().padding(if (imeVisible || shortWindow) 8.dp else if (useRail) 18.dp else 14.dp)) {
+                        // While typing, save vertical space for the active page;
+                        // its own header/Back button stays in the visible area.
+                        if (!imeVisible && !shortWindow && !preferences.compactHeader) {
                             Header(onSettings = openSettings, settingsOpen = selected == "SETTINGS")
                             Spacer(Modifier.height(if (useRail) 18.dp else 14.dp))
                         }

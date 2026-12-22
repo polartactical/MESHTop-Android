@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,6 +50,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -63,6 +63,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
@@ -133,6 +134,28 @@ internal fun MessageConversationScreen(
         }
         previousCount = count
     }
+    // Keep the latest message in view if the user was at the bottom before
+    // the keyboard or the multiline composer reduced the transcript height.
+    // Never jump away from older history the user has deliberately scrolled to.
+    LaunchedEffect(key, listState) {
+        var previousHeight = 0
+        var previousItems = 0
+        var wasAtEnd = false
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            Triple(layout.viewportSize.height, layout.totalItemsCount, !listState.canScrollForward)
+        }.collect { (height, items, atEnd) ->
+            val shouldFollow = previousHeight > 0 && height in 1 until previousHeight &&
+                items > 0 && previousItems == items && wasAtEnd && !atEnd && !listState.isScrollInProgress
+            previousHeight = height
+            previousItems = items
+            wasAtEnd = atEnd
+            if (shouldFollow) {
+                listState.scrollToItem(items - 1)
+                wasAtEnd = true
+            }
+        }
+    }
     val showLatest by remember(listState, conversation.messages.size) {
         derivedStateOf {
             conversation.messages.isNotEmpty() &&
@@ -140,15 +163,18 @@ internal fun MessageConversationScreen(
         }
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+    // The resized app shell already accounts for the IME; the transcript
+    // alone receives the remaining height above the fixed composer.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxHeight < 300.dp
+        val veryCompact = maxHeight < 160.dp
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ChatTeal) }
                 Column(Modifier.weight(1f)) {
                     Text(conversation.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
+                    if (!veryCompact) Text(
                         (if (conversation.isChannel) "CHANNEL · SLOT ${conversation.id.removePrefix("c:")}" else "DIRECT MESSAGE") +
                             if (connected) "" else " · SAVED / OFFLINE",
                         color = ChatMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
@@ -208,7 +234,7 @@ internal fun MessageConversationScreen(
                     modifier = Modifier.weight(1f),
                     placeholder = { Text(if (connected) "Message" else "Draft (offline)") },
                     isError = field.text.isNotBlank() && !validation.canSend,
-                    maxLines = if (compact) 2 else 3,
+                    maxLines = if (veryCompact) 1 else if (compact) 2 else 3,
                     shape = RoundedCornerShape(14.dp)
                 )
                 IconButton(

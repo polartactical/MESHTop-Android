@@ -60,7 +60,9 @@
 - PR #37 (0.4.1-37): radio settings inline editors, prefilled text fields and selection inputs with an independent Save button beneath each field/group. Normal field edits no longer require an extra edit dialog; sensitive/destructive actions retain confirmation. Scrollable layout and IME inset support; broader landscape/accessibility review remains pending.
 - PR #38 (0.4.1-38): clock synchronization correction after device testing showed error 6. Firmware refuses backwards RTC writes. Read before writing, skip within a two-second tolerance or if ahead, read back after a forward attempt, display sampled time/offset, and add fake-radio coverage. No automatic retries.
 - PR #39 (0.4.1-39): selected map node shows approximate horizontal LOS distance from the verified connected radio's stored coordinates, including cached targets with an explicit cached label. No phone location, terrain or packet-path inference.
-- PR #40 onward: About section, launcher icon and rebranding after a final name is approved (MeshAtlas is not a candidate). Preserve application ID, update compatibility and upstream credits.
+- PR #40 (0.4.1-40): keyboard layout correction, one root IME inset owner and explicit activity resize instead of pan; hide global navigation/header during keyboard entry, keep conversation header and composer in the resized window, preserve draft and follow-latest behavior.
+- Upcoming: geofences for periodic mobile-node adverts (1–2 h): local proximity, fixed containment, and area boundaries; persistent states, deduplication, stale reporting, map overlays and notification management. No continuous GPS tracking or inference between adverts.
+- Later: About section, launcher icon and rebranding after a final name is approved (MeshAtlas is not a candidate). Preserve application ID, update compatibility and upstream credits.
 
 ## Deferred
 - Encrypted chat storage, export/backup, and explicitly reviewed legacy-history migration remain deferred. The old name-keyed archive remains browseable, not automatically merged.

@@ -162,6 +162,16 @@ Tap a node, repeater or room-server marker to see its LOS distance in the node d
 
 Manual check: connect a companion with configured coordinates, tap a located marker and compare its distance with a geographic distance calculator. Check a nearby marker (metres), a more distant marker (kilometres), a cached node, a radio without coordinates, a disconnect/reconnect with another radio and offline map mode. Simulation retains its existing behavior. Pure unit test source covers coincident points, meridian separation, the antimeridian, antipodal points, invalid/unset coordinates and locale-aware units. Not built or tested by the contributor.
 
+## Conversation keyboard layout (0.4.1-40)
+
+The Android activity explicitly resizes for the software keyboard and uses edge-to-edge Compose insets. The main app shell reserves the IME space once, temporarily hides the global header and bottom navigation/rail while the keyboard is visible, and leaves the active page's header intact. The message composer uses the remaining height above the keyboard; only the weighted transcript shrinks. Short landscape windows constrain composer lines, and the transcript follows its newest message on resize only when already at the end. Closing the keyboard restores the usual navigation and layout. Draft validation, persistence, send and emoji behavior are unchanged.
+
+Manual device validation (not built or tested by the contributor):
+- Open a short Public conversation and a longer direct conversation, then open/close the keyboard. The conversation header should stay visible below the system status bar, the composer and byte counter should remain immediately above the keyboard, and no keyboard-sized gap or window pan should occur.
+- Type multiline text, use emoji and switch keyboard layouts. Check the send button, draft and latest-message scroll behavior; deliberately browse older history and ensure keyboard resizing does not jump to the newest message.
+- Repeat in landscape, with gesture and button navigation, and with the keyboard closed. The app navigation must return and Radio settings inputs should remain reachable when editing.
+- Check map, feed, settings, and Back navigation after dismissing the keyboard; keep existing app chrome when it is closed.
+
 ## Protocol regression test
 On a host with a C++20 compiler:
 
