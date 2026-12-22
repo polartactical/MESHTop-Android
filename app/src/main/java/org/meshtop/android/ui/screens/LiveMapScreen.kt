@@ -968,6 +968,9 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
     nodes.firstOrNull { !simulation && it.key == selectedKey }?.let { node ->
         val latestSignal = archive.signalHistory[node.key]?.firstOrNull()
         val nodeGroups = favoriteGroups.filter { node.key in it.members }
+        val distanceMeters = remember(liveReceiver, node.latitude, node.longitude) {
+            mapNodeDistanceMeters(liveReceiver, node.latitude, node.longitude)
+        }
         AlertDialog(
             onDismissRequest = { selectedKey = null },
             containerColor = Color(0xFF192328),
@@ -978,6 +981,23 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(node.role.title + if (node.favorite) " · ★ Favorite" else "")
+                    val formattedDistance = distanceMeters?.let { formatMapNodeDistance(it) }
+                    Text("LOS distance: ${formattedDistance ?: "Unavailable"}",
+                        color = if (formattedDistance != null) MapTeal else MapMuted, fontSize = 14.sp)
+                    Text(
+                        when {
+                            formattedDistance != null && node.cached ->
+                                "From your radio to the cached node position. Terrain clearance not assessed."
+                            formattedDistance != null ->
+                                "From your radio's stored position. Terrain clearance not assessed."
+                            snapshot.stateName != "Connected" ->
+                                "Connect a radio with valid stored coordinates to calculate distance."
+                            liveReceiver == null ->
+                                "The connected radio has no verified position. Set its coordinates in Radio settings."
+                            else -> "The selected node has no valid coordinates."
+                        },
+                        color = MapMuted, fontSize = 11.sp
+                    )
                     if (watchKey(node.key) != null) {
                         TextButton(enabled = favoriteState.error == null, onClick = {
                             selectedKey = null

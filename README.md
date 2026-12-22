@@ -156,6 +156,12 @@ Open **MESH → Radio settings** to view the verified connected companion's iden
 - If error 6 races a forward write, read the actual time once without repeating the write. Verify that the result explains any remaining offset. Do not intentionally change the radio or phone clock far ahead to test on a live mesh; the native fake-radio test source covers these cases.
 - Verify ordinary adverts and messaging after sync or an ahead-clock result. A lost/malformed reply remains uncertain until reconnect.
 
+## Selected map node distance (0.4.1-39)
+
+Tap a node, repeater or room-server marker to see its LOS distance in the node details, expressed in metres below 1 km and kilometres otherwise. This is the approximate shortest great-circle geographic separation between the selected coordinates and the verified connected radio's stored position. It is not a measured RF range, a routed packet distance, a terrain-clearance check or a guarantee of line of sight. Cached targets are explicitly labelled; when either position is unavailable the distance is unavailable rather than guessed. The calculation is local and works with online, offline and radio-only maps. No phone GPS or radio transmissions are required.
+
+Manual check: connect a companion with configured coordinates, tap a located marker and compare its distance with a geographic distance calculator. Check a nearby marker (metres), a more distant marker (kilometres), a cached node, a radio without coordinates, a disconnect/reconnect with another radio and offline map mode. Simulation retains its existing behavior. Pure unit test source covers coincident points, meridian separation, the antimeridian, antipodal points, invalid/unset coordinates and locale-aware units. Not built or tested by the contributor.
+
 ## Protocol regression test
 On a host with a C++20 compiler:
 
