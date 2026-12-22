@@ -185,6 +185,8 @@ void Companion::connected() {
   configOperation = 0;
   configErrorCode = -1;
   configLocked = false;
+  clockSampleValid = false;
+  clockRadioSeconds = clockPhoneSeconds = 0;
   configSlot_ = -1;
   configChannelName_.clear();
   configChannelSecret_.clear();
@@ -205,9 +207,9 @@ void Companion::connected() {
   for (char ch : std::string("MESHtop")) app.push_back((uint8_t)ch);
   queue({app, K_APPSTART});
   if (clockValid && clockValid()) {
-    std::vector<uint8_t> t = {CMD_SET_DEVICE_TIME};
-    put32(t, (uint32_t)(now() / 1000));
-    queue({t, K_TIME});
+    // MeshCore will not accept time moving backwards. Read before setting;
+    // the comparison is made when the reply arrives, not at connection start.
+    queue({{CMD_GET_DEVICE_TIME}, K_TIME_READ});
   } else if (onRadioTime) {
     queue({{CMD_GET_DEVICE_TIME}, K_GETTIME});  // no internet time yet: take the radio's clock
   }
@@ -251,7 +253,8 @@ void Companion::tick() {
     // Responses are untagged. After a timeout never risk attributing a late
     // command reply to a new settings write on this link.
     configLocked = true;
-    if (c.kind == K_CONFIG || c.kind == K_CONFIG_READ) finishConfig(CONFIG_TIMEOUT);
+    if (c.kind == K_CONFIG || c.kind == K_CONFIG_READ || c.kind == K_CONFIG_CLOCK_READ ||
+        c.kind == K_CONFIG_CLOCK_SET || c.kind == K_CONFIG_CLOCK_VERIFY) finishConfig(CONFIG_TIMEOUT);
     if (c.kind == K_ADVERT) {
       advertState = ADVERT_TIMEOUT;
       toast(false, "Advert request timed out; transmission not confirmed");
@@ -1038,11 +1041,11 @@ bool Companion::configure(int operation, const std::string &text, int first, int
       cmd.bytes = {CMD_SET_OTHER_PARAMS, manualAdd, telemetry, (uint8_t)first, multiAcks};
       cmd.onOk = [this, first]() { locPolicy = (uint8_t)first; };
       break;
-    case 4: {  // manual clock sync, same protocol as normal startup
+    case 4: {  // manual clock sync starts with a device time query
       const int64_t seconds = now() / 1000;
       if (!clockValid || !clockValid() || seconds <= 0 || seconds > 0xFFFFFFFFLL) return false;
-      cmd.bytes = {CMD_SET_DEVICE_TIME};
-      put32(cmd.bytes, (uint32_t)seconds);
+      cmd.kind = K_CONFIG_CLOCK_READ;
+      cmd.bytes = {CMD_GET_DEVICE_TIME};
       break;
     }
     case 5:  // only edit the two known auto-add modes
@@ -1724,6 +1727,70 @@ void Companion::frame(const uint8_t *d, size_t n) {
     }
     done();
     if (onChange) onChange();
+    return;
+  }
+
+  // The device clock may advance while the BLE command is in transit. Use
+  // a small tolerance, never intentionally send a backwards timestamp, and
+  // never retry by adding seconds to the phone's wall clock.
+  // Firmware d929643: CMD_SET_DEVICE_TIME rejects seconds < current RTC (6).
+  if (k == K_TIME_READ || k == K_TIME || k == K_TIME_VERIFY ||
+      k == K_CONFIG_CLOCK_READ || k == K_CONFIG_CLOCK_SET || k == K_CONFIG_CLOCK_VERIFY) {
+    if (code >= 0x80) return;  // asynchronous pushes are not time replies
+    constexpr int64_t toleranceSeconds = 2;
+    const bool manual = k == K_CONFIG_CLOCK_READ || k == K_CONFIG_CLOCK_SET || k == K_CONFIG_CLOCK_VERIFY;
+    const bool setting = k == K_TIME || k == K_CONFIG_CLOCK_SET;
+    const bool verifying = k == K_TIME_VERIFY || k == K_CONFIG_CLOCK_VERIFY;
+    const int responseError = code == RESP_ERR && n >= 2 ? d[1] : -1;
+    if (setting) {
+      if (code == RESP_OK || responseError == 6) {
+        // Error 6 can still happen if the radio advanced between query and
+        // write. Read the actual value, do not pretend the command succeeded.
+        Cmd check;
+        check.kind = manual ? K_CONFIG_CLOCK_VERIFY : K_TIME_VERIFY;
+        check.arg = responseError;  // -1: OK, 6: rejected
+        check.bytes = {CMD_GET_DEVICE_TIME};
+        outbox_.insert(outbox_.begin() + 1, std::move(check));
+      } else if (manual) {
+        finishConfig(code == RESP_ERR ? CONFIG_REJECTED : CONFIG_UNEXPECTED, responseError);
+      }
+    } else if (code == RESP_CURR_TIME && n >= 5) {
+      const int64_t phoneSeconds = now() / 1000;
+      const int64_t radioSeconds = u32(d + 1);
+      if (!clockValid || !clockValid() || phoneSeconds <= 0 || phoneSeconds > 0xFFFFFFFFLL) {
+        clockSampleValid = false;
+        if (manual) finishConfig(CONFIG_REJECTED);
+      } else {
+        clockSampleValid = true;
+        clockRadioSeconds = radioSeconds;
+        clockPhoneSeconds = phoneSeconds;
+        const int64_t offset = radioSeconds - phoneSeconds;
+        if (!verifying && offset < -toleranceSeconds) {
+          Cmd set;
+          set.kind = manual ? K_CONFIG_CLOCK_SET : K_TIME;
+          set.bytes = {CMD_SET_DEVICE_TIME};
+          put32(set.bytes, (uint32_t)phoneSeconds);
+          // Put the follow-up immediately after the current command so that
+          // queued contact/message traffic cannot delay the comparison.
+          outbox_.insert(outbox_.begin() + 1, std::move(set));
+        } else if (manual) {
+          const int priorError = verifying ? outbox_.front().arg : -1;
+          if (offset > toleranceSeconds) {
+            finishConfig(CONFIG_CLOCK_AHEAD, priorError);
+          } else if (offset >= -toleranceSeconds) {
+            finishConfig(verifying && priorError == -1 ? CONFIG_VERIFIED : CONFIG_CLOCK_CURRENT, priorError);
+          } else {
+            finishConfig(priorError == 6 ? CONFIG_REJECTED : CONFIG_CLOCK_DIFFERENT, priorError);
+          }
+        }
+      }
+    } else if (manual) {
+      // A malformed read-back after a write is uncertain, not successful.
+      finishConfig(!verifying && code == RESP_ERR ? CONFIG_REJECTED : CONFIG_UNEXPECTED, responseError);
+    }
+    done();
+    if (onChange) onChange();
+    if (state == R_SYNCING && outbox_.empty() && !inFlight_) setState(R_READY, "Connected");
     return;
   }
 

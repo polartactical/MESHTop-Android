@@ -440,6 +440,9 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
       << ",\"state\":" << static_cast<int>(c.configState)
       << ",\"operation\":" << c.configOperation
       << ",\"errorCode\":" << c.configErrorCode
+      << ",\"clockSampleValid\":" << (c.clockSampleValid ? "true" : "false")
+      << ",\"clockRadioSeconds\":" << c.clockRadioSeconds
+      << ",\"clockPhoneSeconds\":" << c.clockPhoneSeconds
       << ",\"model\":" << jsonQuote(c.model)
       << ",\"firmwareCode\":" << c.fwCode
       << ",\"frequencyMHz\":" << c.freqMHz
