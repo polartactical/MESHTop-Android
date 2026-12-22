@@ -9,27 +9,26 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
-private data class ConfigEditor(
-    val operation: RadioConfigOperation,
+private data class PendingConfirmation(
+    val request: RadioConfigRequest,
     val expected: RadioSnapshot,
-    val first: Int = 0,
-    val initialText: String = "",
-    val initialSecond: String = "",
-    val clearPosition: Boolean = false,
-    val channelName: String = ""
+    val title: String,
+    val description: String,
+    val requiresBackup: Boolean = false
 )
 
+private data class SaveTarget(val operation: RadioConfigOperation, val slot: Int? = null)
+
+private fun RadioConfigRequest.target() = SaveTarget(operation,
+    if (operation == RadioConfigOperation.REMOVE_CHANNEL || operation == RadioConfigOperation.RENAME_CHANNEL) first else null)
+
 private fun coordinateText(value: Double) = String.format(Locale.ROOT, "%.6f", value)
-private fun modeText(value: Int, zero: String, one: String) = when (value) {
-    0 -> zero
-    1 -> one
-    else -> "Unknown ($value)"
-}
 private fun channelKind(kind: Int) = when (kind) {
     0 -> "Public"
     1 -> "Hashtag"
@@ -37,22 +36,63 @@ private fun channelKind(kind: Int) = when (kind) {
     else -> "Unknown"
 }
 
+private fun RadioConfigSnapshot.resultText(): String = when (state) {
+    RadioConfigState.IDLE -> ""
+    RadioConfigState.PENDING -> "Saving to radio…"
+    RadioConfigState.ACCEPTED -> "Radio accepted the setting. Reconnect to verify persistence."
+    RadioConfigState.VERIFIED -> "Saved and verified on radio."
+    RadioConfigState.REJECTED -> "Radio rejected the command" + if (errorCode >= 0) " (error $errorCode)." else "."
+    RadioConfigState.TIMEOUT -> "No reply. Result uncertain; reconnect."
+    RadioConfigState.DISCONNECTED -> "Connection lost before confirmation. Reconnect to check."
+    RadioConfigState.UNEXPECTED -> "Unexpected reply. Result uncertain; reconnect."
+    RadioConfigState.MISMATCH -> "Channel read-back did not match. Reconnect."
+}
+
 @Composable
 internal fun RadioConfigurationScreen(snapshot: RadioSnapshot, vm: RadioViewModel, onBack: () -> Unit) {
+    // Recreating the whole editor on a new verified link prevents a draft or
+    // confirmation for one radio from being carried into a different connection.
+    key(snapshot.radioSession, snapshot.selfKey) {
+        RadioConfigurationForm(snapshot, vm, onBack)
+    }
+}
+
+@Composable
+private fun RadioConfigurationForm(snapshot: RadioSnapshot, vm: RadioViewModel, onBack: () -> Unit) {
     val cfg = snapshot.radioConfig
     val connected = snapshot.stateName == "Connected" && cfg.valid && snapshot.selfKey.length == 64
     val editable = connected && !cfg.locked && cfg.state != RadioConfigState.PENDING
-    val ready = editable && cfg.available
-    var editor by remember(snapshot.radioSession, snapshot.selfKey) { mutableStateOf<ConfigEditor?>(null) }
-    var error by remember(snapshot.radioSession, snapshot.selfKey) { mutableStateOf("") }
+    var confirmation by remember { mutableStateOf<PendingConfirmation?>(null) }
+    var lastTarget by remember { mutableStateOf<SaveTarget?>(null) }
+    var localErrorTarget by remember { mutableStateOf<SaveTarget?>(null) }
 
-    fun edit(operation: RadioConfigOperation, first: Int = 0, value: String = "", second: String = "",
-             clearPosition: Boolean = false, channelName: String = "") {
-        error = ""
-        editor = ConfigEditor(operation, snapshot, first, value, second, clearPosition, channelName)
+    fun submit(request: RadioConfigRequest, expected: RadioSnapshot = snapshot) {
+        // Use the existing VM's synchronized identity/configuration recheck;
+        // never write a setting merely because its input value changed.
+        if (vm.configureRadio(request, expected)) {
+            lastTarget = request.target()
+            localErrorTarget = null
+        } else {
+            localErrorTarget = request.target()
+        }
     }
 
-    Column(Modifier.fillMaxSize()) {
+    fun confirm(request: RadioConfigRequest, title: String, description: String, requiresBackup: Boolean = false) {
+        confirmation = PendingConfirmation(request, snapshot, title, description, requiresBackup)
+    }
+
+    // The status belongs to the field/action that initiated it (including the
+    // particular channel slot). Keep the last result visible at the top too.
+    val feedback: @Composable (SaveTarget) -> Unit = { target ->
+        if (localErrorTarget == target) {
+            Text("Not saved. The radio may be busy, the configuration changed, or the value conflicts. Review and retry.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        } else if (lastTarget == target && cfg.operation == target.operation) {
+            ResultText(cfg)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back to MESH") }
             Text("Radio settings", style = MaterialTheme.typography.titleLarge)
@@ -60,220 +100,297 @@ internal fun RadioConfigurationScreen(snapshot: RadioSnapshot, vm: RadioViewMode
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
-                Text("Connected companion", style = MaterialTheme.typography.titleMedium)
-                Text(if (connected) snapshot.selfName.ifBlank { snapshot.deviceName } else "No verified connected radio")
-                Text("Changes are written to this radio, not Android app preferences.",
-                    style = MaterialTheme.typography.bodySmall)
-                if (!connected) Text("Connect or reconnect from MESH to read the current settings.")
-                if (cfg.locked) Text("Settings are locked until you reconnect. A previous command may have taken effect.",
-                    color = MaterialTheme.colorScheme.error)
-                if (connected && !cfg.available && !cfg.locked && cfg.state != RadioConfigState.PENDING)
-                    Text("Radio busy; wait for the current command.", style = MaterialTheme.typography.bodySmall)
-                val status = when (cfg.state) {
-                    RadioConfigState.IDLE -> ""
-                    RadioConfigState.PENDING -> "Waiting for the radio…"
-                    RadioConfigState.ACCEPTED -> "Radio accepted the command. Reconnect to verify persisted values."
-                    RadioConfigState.VERIFIED -> "Radio returned the matching channel configuration."
-                    RadioConfigState.REJECTED -> "Radio rejected the command" +
-                        if (cfg.errorCode >= 0) " (error ${cfg.errorCode})." else "."
-                    RadioConfigState.TIMEOUT -> "No reply. Result is uncertain; reconnect."
-                    RadioConfigState.DISCONNECTED -> "Connection lost before confirmation. Reconnect to check."
-                    RadioConfigState.UNEXPECTED -> "Unexpected reply. Result is uncertain; reconnect."
-                    RadioConfigState.MISMATCH -> "Channel read-back did not match. Reconnect before making more changes."
+            item(key = "connection") {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(if (connected) snapshot.selfName.ifBlank { snapshot.deviceName } else "No verified connected radio",
+                        style = MaterialTheme.typography.titleMedium)
+                    Text("Save writes the selected setting to this radio.", style = MaterialTheme.typography.bodySmall)
+                    if (!connected) Text("Connect or reconnect from MESH to read current settings.")
+                    if (cfg.locked) Text("Settings locked until reconnect. A previous command may have taken effect.",
+                        color = MaterialTheme.colorScheme.error)
+                    if (connected && !cfg.available && !cfg.locked && cfg.state != RadioConfigState.PENDING)
+                        Text("Radio busy; wait for the current command.", style = MaterialTheme.typography.bodySmall)
+                    if (cfg.state != RadioConfigState.IDLE) {
+                        cfg.operation?.let { Text(it.label, style = MaterialTheme.typography.labelMedium) }
+                        ResultText(cfg)
+                    }
+                    if (localErrorTarget != null) Text("Last save was not queued. Review the field and try again.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
-                if (status.isNotBlank()) Text("${cfg.operation?.label ?: "Settings"}: $status",
-                    color = if (cfg.state in listOf(RadioConfigState.ACCEPTED, RadioConfigState.VERIFIED, RadioConfigState.PENDING))
-                        MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
-                if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
             if (connected) {
-                item {
-                    HorizontalDivider()
-                    Text("Identity", style = MaterialTheme.typography.titleMedium)
-                    Text("Bluetooth: ${snapshot.deviceName.ifBlank { "—" }}")
-                    Text("Model: ${cfg.model.ifBlank { "Not reported" }}")
-                    Text("Firmware: ${snapshot.firmware.ifBlank { "Not reported" }} (protocol ${cfg.firmwareCode})")
-                    Text("Advertised name: ${snapshot.selfName.ifBlank { "—" }}")
-                    OutlinedButton(onClick = { edit(RadioConfigOperation.NAME, value = snapshot.selfName) }, enabled = ready) {
-                        Text("Change advertised name")
+                item(key = "identity") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HorizontalDivider()
+                        Text("Identity", style = MaterialTheme.typography.titleMedium)
+                        // The key changes only when this reported value changes,
+                        // not on every live snapshot or unrelated setting result.
+                        key(snapshot.selfName) {
+                            var name by rememberSaveable { mutableStateOf(snapshot.selfName) }
+                            val request = RadioConfigRequest(RadioConfigOperation.NAME, text = name.trim())
+                            NameField("Advertised name", name, { name = it }, editable)
+                            Text("No advert is sent automatically.", style = MaterialTheme.typography.bodySmall)
+                            SaveButton(
+                                label = "Save name",
+                                enabled = name.trim() != snapshot.selfName && request.validFor(snapshot),
+                                onClick = { submit(request) }
+                            )
+                            feedback(request.target())
+                        }
+                        Text("Bluetooth: ${snapshot.deviceName.ifBlank { "—" }}")
+                        Text("Model: ${cfg.model.ifBlank { "Not reported" }}")
+                        Text("Firmware: ${snapshot.firmware.ifBlank { "Not reported" }} (protocol ${cfg.firmwareCode})")
+                        Text(if (snapshot.batteryMv > 0) "Battery: ${snapshot.batteryMv} mV" else "Battery: Not reported")
                     }
-                    Text(if (snapshot.batteryMv > 0) "Battery: ${snapshot.batteryMv} mV" else "Battery: Not reported")
                 }
-                item {
-                    HorizontalDivider()
-                    Text("Radio position", style = MaterialTheme.typography.titleMedium)
-                    Text(if (snapshot.hasSelfLocation) "Stored: ${coordinateText(snapshot.selfLatitude)}, ${coordinateText(snapshot.selfLongitude)}"
-                        else "No position stored")
-                    Text("Advert sharing: ${modeText(cfg.locationPolicy, "Off", "Stored position")}")
-                    Text("These are radio-configured coordinates, not phone GPS. A later advert may disclose them to other radios.",
-                        style = MaterialTheme.typography.bodySmall)
-                    if (cfg.locationPolicy == 0) {
-                        OutlinedButton(
-                            onClick = { edit(RadioConfigOperation.POSITION,
-                                value = if (snapshot.hasSelfLocation) coordinateText(snapshot.selfLatitude) else "",
-                                second = if (snapshot.hasSelfLocation) coordinateText(snapshot.selfLongitude) else "") },
-                            enabled = ready
-                        ) { Text("Edit stored coordinates") }
-                        if (snapshot.hasSelfLocation) TextButton(
-                            onClick = { edit(RadioConfigOperation.POSITION, clearPosition = true) },
-                            enabled = ready
-                        ) { Text("Clear stored coordinates") }
-                    } else Text("Disable sharing before editing coordinates.", style = MaterialTheme.typography.bodySmall)
-                    if (cfg.locationPolicy in 0..1) OutlinedButton(
-                        onClick = { edit(RadioConfigOperation.LOCATION_POLICY, first = if (cfg.locationPolicy == 0) 1 else 0) },
-                        enabled = ready && (cfg.locationPolicy == 1 || snapshot.hasSelfLocation)
-                    ) { Text(if (cfg.locationPolicy == 0) "Enable advert sharing" else "Disable advert sharing") }
-                    else Text("This firmware's sharing mode is not editable here.")
+                item(key = "position") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HorizontalDivider()
+                        Text("Radio position", style = MaterialTheme.typography.titleMedium)
+                        key(snapshot.hasSelfLocation, snapshot.selfLatitude, snapshot.selfLongitude, cfg.locationPolicy) {
+                            val storedLat = if (snapshot.hasSelfLocation) coordinateText(snapshot.selfLatitude) else ""
+                            val storedLon = if (snapshot.hasSelfLocation) coordinateText(snapshot.selfLongitude) else ""
+                            var latitude by rememberSaveable { mutableStateOf(storedLat) }
+                            var longitude by rememberSaveable { mutableStateOf(storedLon) }
+                            val lat = radioCoordinate(latitude, 90)
+                            val lon = radioCoordinate(longitude, 180)
+                            val canEditPosition = editable && cfg.locationPolicy == 0
+                            val emptyPosition = lat == 0 && lon == 0
+                            val request = if (lat != null && lon != null && !emptyPosition)
+                                RadioConfigRequest(RadioConfigOperation.POSITION, first = lat, second = lon) else null
+                            val positionChanged = request != null && (!snapshot.hasSelfLocation ||
+                                lat != radioCoordinate(storedLat, 90) || lon != radioCoordinate(storedLon, 180))
+                            Text("Stored coordinates, not phone GPS.", style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(latitude, { latitude = it }, modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Latitude (decimal degrees)") }, singleLine = true, enabled = canEditPosition,
+                                isError = latitude.isNotBlank() && lat == null)
+                            OutlinedTextField(longitude, { longitude = it }, modifier = Modifier.fillMaxWidth(),
+                                label = { Text("Longitude (decimal degrees)") }, singleLine = true, enabled = canEditPosition,
+                                isError = longitude.isNotBlank() && lon == null)
+                            if (cfg.locationPolicy != 0)
+                                Text("Save location sharing as Off before editing coordinates.", style = MaterialTheme.typography.bodySmall)
+                            else if (emptyPosition)
+                                Text("0, 0 is the empty-position value. Use Clear stored coordinates.", style = MaterialTheme.typography.bodySmall)
+                            SaveButton(label = "Save coordinates", enabled = positionChanged && request?.validFor(snapshot) == true,
+                                onClick = { request?.let { submit(it) } })
+                            feedback(SaveTarget(RadioConfigOperation.POSITION))
+                            if (snapshot.hasSelfLocation) {
+                                val clear = RadioConfigRequest(RadioConfigOperation.POSITION)
+                                TextButton(onClick = { confirm(clear, "Clear stored coordinates?",
+                                    "Write the radio's empty-position value (0, 0). Advert sharing remains off.") },
+                                    enabled = clear.validFor(snapshot)) { Text("Clear stored coordinates") }
+                            }
+                        }
+                        HorizontalDivider()
+                        key(cfg.locationPolicy) {
+                            if (cfg.locationPolicy in 0..1) {
+                                var policy by rememberSaveable { mutableStateOf(cfg.locationPolicy) }
+                                val request = RadioConfigRequest(RadioConfigOperation.LOCATION_POLICY, first = policy)
+                                ChoiceField("Advert location sharing", policy,
+                                    listOf(0 to "Off", 1 to "Stored position"), editable) { policy = it }
+                                if (policy == 1 && !snapshot.hasSelfLocation)
+                                    Text("Save a valid position first.", style = MaterialTheme.typography.bodySmall)
+                                else if (policy == 0 && cfg.locationPolicy == 1)
+                                    Text("Previously shared positions may remain on other radios.", style = MaterialTheme.typography.bodySmall)
+                                SaveButton(label = "Save sharing policy", enabled = policy != cfg.locationPolicy && request.validFor(snapshot),
+                                    onClick = {
+                                        if (policy == 1) confirm(request, "Enable location sharing?",
+                                            "Future adverts may disclose the stored coordinates to other radios. This does not send an advert.")
+                                        else submit(request)
+                                    })
+                                feedback(request.target())
+                            } else Text("Advert location sharing: unsupported mode (${cfg.locationPolicy})")
+                        }
+                    }
                 }
-                item {
-                    HorizontalDivider()
-                    Text("Radio behavior", style = MaterialTheme.typography.titleMedium)
-                    Text("Auto-add contacts: ${modeText(cfg.manualAdd, "On", "Off")}")
-                    if (cfg.manualAdd in 0..1) OutlinedButton(
-                        onClick = { edit(RadioConfigOperation.AUTO_ADD, first = 1 - cfg.manualAdd) }, enabled = ready
-                    ) { Text(if (cfg.manualAdd == 0) "Disable auto-add" else "Enable auto-add") }
-                    Text("Path hash size: ${if (cfg.pathHashMode in 0..2) "${cfg.pathHashMode + 1} byte(s)" else "Not reported / unsupported"}")
-                    if (cfg.pathHashMode in 0..2) OutlinedButton(
-                        onClick = { edit(RadioConfigOperation.PATH_HASH, first = cfg.pathHashMode + 1) }, enabled = ready
-                    ) { Text("Change path hash size") }
-                    OutlinedButton(onClick = { edit(RadioConfigOperation.CLOCK) }, enabled = ready) { Text("Sync radio clock") }
+                item(key = "behavior") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HorizontalDivider()
+                        Text("Radio behavior", style = MaterialTheme.typography.titleMedium)
+                        key(cfg.manualAdd) {
+                            if (cfg.manualAdd in 0..1) {
+                                var autoAdd by rememberSaveable { mutableStateOf(cfg.manualAdd) }
+                                val request = RadioConfigRequest(RadioConfigOperation.AUTO_ADD, first = autoAdd)
+                                ChoiceField("Auto-add contacts", autoAdd, listOf(0 to "On", 1 to "Off"), editable) { autoAdd = it }
+                                SaveButton(label = "Save auto-add", enabled = autoAdd != cfg.manualAdd && request.validFor(snapshot),
+                                    onClick = { submit(request) })
+                                feedback(request.target())
+                            } else Text("Auto-add contacts: unsupported mode (${cfg.manualAdd})")
+                        }
+                        key(cfg.pathHashMode) {
+                            if (cfg.pathHashMode in 0..2) {
+                                var pathSize by rememberSaveable { mutableStateOf(cfg.pathHashMode + 1) }
+                                val request = RadioConfigRequest(RadioConfigOperation.PATH_HASH, first = pathSize)
+                                ChoiceField("Path hash size", pathSize,
+                                    listOf(1 to "1 byte", 2 to "2 bytes", 3 to "3 bytes"), editable) { pathSize = it }
+                                Text("Use a network-compatible size for outgoing paths.", style = MaterialTheme.typography.bodySmall)
+                                SaveButton(label = "Save path hash size", enabled = pathSize != cfg.pathHashMode + 1 && request.validFor(snapshot),
+                                    onClick = { submit(request) })
+                                feedback(request.target())
+                            } else Text("Path hash size: not reported / unsupported")
+                        }
+                        val clock = RadioConfigRequest(RadioConfigOperation.CLOCK)
+                        OutlinedButton(onClick = { confirm(clock, "Sync radio clock?",
+                            "Set the connected radio's clock to this phone's current time.") },
+                            enabled = clock.validFor(snapshot)) { Text("Sync radio clock") }
+                        feedback(clock.target())
+                    }
                 }
-                item {
-                    HorizontalDivider()
-                    Text("RF configuration (read-only)", style = MaterialTheme.typography.titleMedium)
-                    Text("Frequency: ${cfg.frequencyMHz} MHz")
-                    Text("Bandwidth: ${cfg.bandwidthKHz} kHz")
-                    Text("Spreading factor: SF${cfg.spreadingFactor} · coding rate: ${cfg.codingRate}")
-                    Text("Transmit power: ${cfg.txPower} dBm · reported maximum: ${cfg.maxTxPower} dBm")
+                item(key = "rf") {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        HorizontalDivider()
+                        Text("RF configuration (read-only)", style = MaterialTheme.typography.titleMedium)
+                        Text("Frequency: ${cfg.frequencyMHz} MHz")
+                        Text("Bandwidth: ${cfg.bandwidthKHz} kHz")
+                        Text("Spreading factor: SF${cfg.spreadingFactor} · coding rate: ${cfg.codingRate}")
+                        Text("Transmit power: ${cfg.txPower} dBm · reported maximum: ${cfg.maxTxPower} dBm")
+                    }
                 }
-                item {
-                    HorizontalDivider()
-                    Text("Channels · ${snapshot.channels.size}/${cfg.maxChannels}", style = MaterialTheme.typography.titleMedium)
-                    if (!cfg.channelsReady) Text("Channel list is incomplete. Reconnect before making changes.")
-                    val free = snapshot.channels.size < cfg.maxChannels
-                    if (snapshot.channels.none { it.kind == 0 || it.name.equals("Public", ignoreCase = true) })
-                        OutlinedButton(onClick = { edit(RadioConfigOperation.JOIN_PUBLIC) },
-                            enabled = ready && cfg.channelsReady && free) { Text("Join Public") }
-                    OutlinedButton(onClick = { edit(RadioConfigOperation.JOIN_HASHTAG) },
-                        enabled = ready && cfg.channelsReady && free) { Text("Join hashtag") }
-                    if (!free) Text("All reported channel slots are occupied.")
-                    Text("Public and hashtag channels are not private. Keys are not displayed.", style = MaterialTheme.typography.bodySmall)
+                item(key = "channel-add") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HorizontalDivider()
+                        Text("Channels · ${snapshot.channels.size}/${cfg.maxChannels}", style = MaterialTheme.typography.titleMedium)
+                        if (!cfg.channelsReady) Text("Channel list is incomplete. Reconnect before making changes.")
+                        val free = snapshot.channels.size < cfg.maxChannels
+                        val public = RadioConfigRequest(RadioConfigOperation.JOIN_PUBLIC)
+                        if (snapshot.channels.none { it.kind == 0 || it.name.equals("Public", ignoreCase = true) }) {
+                            OutlinedButton(onClick = { confirm(public, "Join Public?",
+                                "Add the standard Public channel to a free slot.") },
+                                enabled = public.validFor(snapshot)) { Text("Join Public") }
+                        }
+                        feedback(public.target())
+
+                        var hashtag by rememberSaveable { mutableStateOf("") }
+                        val normalized = normalizedHashtag(hashtag)
+                        val hashtagRequest = normalized?.let { RadioConfigRequest(RadioConfigOperation.JOIN_HASHTAG, text = it) }
+                        OutlinedTextField(hashtag, { hashtag = it }, Modifier.fillMaxWidth(), singleLine = true,
+                            label = { Text("Hashtag channel") },
+                            placeholder = { Text("#channel") },
+                            enabled = editable && cfg.channelsReady && free,
+                            isError = hashtag.isNotBlank() && normalized == null,
+                            supportingText = { Text("1–30 letters, numbers, hyphens or underscores.") })
+                        if (normalized != null && snapshot.channels.any { it.name.equals(normalized, ignoreCase = true) })
+                            Text("This channel name is already configured.", style = MaterialTheme.typography.bodySmall)
+                        SaveButton(label = "Save hashtag channel", enabled = hashtagRequest?.validFor(snapshot) == true,
+                            onClick = { hashtagRequest?.let { submit(it) } })
+                        feedback(SaveTarget(RadioConfigOperation.JOIN_HASHTAG))
+                        if (!free) Text("All reported channel slots are occupied.")
+                        Text("Public and hashtag channels use publicly known or derivable keys.",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
-                items(snapshot.channels, key = { it.index }) { channel ->
-                    Column(Modifier.fillMaxWidth()) {
-                        Text(channel.name, style = MaterialTheme.typography.titleSmall)
-                        Text("Slot ${channel.index} · ${channelKind(channel.kind)}", style = MaterialTheme.typography.bodySmall)
-                        if (channel.kind == 2) TextButton(
-                            onClick = { edit(RadioConfigOperation.RENAME_CHANNEL, channel.index, channel.name, channelName = channel.name) },
-                            enabled = ready && cfg.channelsReady
-                        ) { Text("Rename") }
-                        TextButton(onClick = { edit(RadioConfigOperation.REMOVE_CHANNEL, channel.index, channelName = channel.name) },
-                            enabled = ready && cfg.channelsReady) { Text("Remove from radio") }
+                items(snapshot.channels, key = { "channel:${it.index}" }) { channel ->
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        HorizontalDivider()
+                        Text("Slot ${channel.index} · ${channelKind(channel.kind)}", style = MaterialTheme.typography.titleSmall)
+                        // Include the opaque identity token AND current name. Slot
+                        // reuse or successful rename cannot restore a stale draft.
+                        key(channel.historyToken, channel.name, channel.kind) {
+                            if (channel.kind == 2) {
+                                var name by rememberSaveable { mutableStateOf(channel.name) }
+                                val rename = RadioConfigRequest(RadioConfigOperation.RENAME_CHANNEL, text = name.trim(), first = channel.index)
+                                NameField("Channel name", name, { name = it },
+                                    enabled = editable && cfg.channelsReady, privateChannel = true)
+                                Text("Renaming keeps the radio key; previous local chat history stays separate.",
+                                    style = MaterialTheme.typography.bodySmall)
+                                SaveButton(label = "Save channel name", enabled = name.trim() != channel.name && rename.validFor(snapshot),
+                                    onClick = { submit(rename) })
+                                feedback(rename.target())
+                            } else Text(channel.name)
+                        }
+                        val remove = RadioConfigRequest(RadioConfigOperation.REMOVE_CHANNEL, first = channel.index)
+                        TextButton(onClick = { confirm(remove, "Remove channel?",
+                            "Remove ${channel.name} from slot ${channel.index}? Its configuration and key will be removed from the radio. Local archived chat is retained. Private keys cannot be recovered here.",
+                            requiresBackup = channel.kind == 2) },
+                            enabled = remove.validFor(snapshot)) { Text("Remove from radio") }
+                        feedback(remove.target())
                     }
                 }
             }
         }
     }
 
-    val opened = editor
-    if (opened != null) {
-        ConfigConfirmation(opened, snapshot, onDismiss = { editor = null }) { request ->
-            if (vm.configureRadio(request, opened.expected)) {
-                error = ""
-                editor = null
-            } else {
-                error = "No command queued. The radio may be busy, the settings changed, or the requested value conflicts. Verify and try again."
-                editor = null
+    confirmation?.let { pending ->
+        ConfigConfirmation(pending, snapshot, onDismiss = { confirmation = null }) {
+            submit(pending.request, pending.expected)
+            confirmation = null
+        }
+    }
+}
+
+@Composable
+private fun NameField(label: String, value: String, onChange: (String) -> Unit, enabled: Boolean,
+                      privateChannel: Boolean = false) {
+    val trimmed = value.trim()
+    val valid = validRadioConfigName(trimmed) && (!privateChannel || !trimmed.startsWith("#"))
+    OutlinedTextField(value, onChange, modifier = Modifier.fillMaxWidth(), label = { Text(label) },
+        singleLine = true, enabled = enabled, isError = !valid,
+        supportingText = {
+            Text(if (privateChannel && trimmed.startsWith("#")) "Private channel names cannot start with #."
+                else "${trimmed.toByteArray(Charsets.UTF_8).size}/31 UTF-8 bytes")
+        })
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChoiceField(label: String, value: Int, choices: List<Pair<Int, String>>, enabled: Boolean,
+                        onChange: (Int) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    ExposedDropdownMenuBox(expanded = expanded && enabled, onExpandedChange = { if (enabled) expanded = it }) {
+        OutlinedTextField(value = choices.firstOrNull { it.first == value }?.second.orEmpty(),
+            onValueChange = {}, readOnly = true, enabled = enabled, singleLine = true,
+            label = { Text(label) },
+            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
+            modifier = Modifier.menuAnchor().fillMaxWidth())
+        ExposedDropdownMenu(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+            choices.forEach { (key, text) ->
+                DropdownMenuItem(text = { Text(text) }, onClick = {
+                    onChange(key)
+                    expanded = false
+                })
             }
         }
     }
 }
 
 @Composable
-private fun ConfigConfirmation(editor: ConfigEditor, live: RadioSnapshot,
-                               onDismiss: () -> Unit, onApply: (RadioConfigRequest) -> Unit) {
-    var value by remember(editor) { mutableStateOf(editor.initialText) }
-    var secondValue by remember(editor) { mutableStateOf(editor.initialSecond) }
-    var selection by remember(editor) { mutableIntStateOf(editor.first) }
-    val operation = editor.operation
-    val lat = radioCoordinate(value, 90)
-    val lon = radioCoordinate(secondValue, 180)
-    val request = when (operation) {
-        RadioConfigOperation.NAME, RadioConfigOperation.RENAME_CHANNEL ->
-            RadioConfigRequest(operation, text = value.trim(), first = editor.first)
-        RadioConfigOperation.POSITION -> if (editor.clearPosition) RadioConfigRequest(operation)
-            else if (lat != null && lon != null && (lat != 0 || lon != 0))
-                RadioConfigRequest(operation, first = lat, second = lon) else null
-        RadioConfigOperation.JOIN_HASHTAG -> normalizedHashtag(value)?.let { RadioConfigRequest(operation, text = it) }
-        else -> RadioConfigRequest(operation, first = selection)
-    }
-    val sameTarget = sameRadioConfigTarget(editor.expected, live) && live.stateName == "Connected"
-    val removingPrivate = operation == RadioConfigOperation.REMOVE_CHANNEL &&
-        editor.expected.channels.any { it.index == editor.first && it.kind == 2 }
-    var backupConfirmed by remember(editor) { mutableStateOf(false) }
-    val canApply = sameTarget && request?.validFor(live) == true && (!removingPrivate || backupConfirmed)
+private fun SaveButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Button(onClick = onClick, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(label) }
+}
+
+@Composable
+private fun ResultText(cfg: RadioConfigSnapshot) {
+    val result = cfg.resultText()
+    if (result.isNotBlank()) Text(result, style = MaterialTheme.typography.bodySmall,
+        color = if (cfg.state in listOf(RadioConfigState.PENDING, RadioConfigState.ACCEPTED, RadioConfigState.VERIFIED))
+            MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+}
+
+@Composable
+private fun ConfigConfirmation(pending: PendingConfirmation, live: RadioSnapshot, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    var backupConfirmed by remember(pending) { mutableStateOf(false) }
+    val sameTarget = sameRadioConfigTarget(pending.expected, live) && live.stateName == "Connected"
+    val canConfirm = sameTarget && pending.request.validFor(live) && (!pending.requiresBackup || backupConfirmed)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (editor.clearPosition) "Clear stored coordinates?" else operation.label) },
+        title = { Text(pending.title) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Radio: ${editor.expected.selfName.ifBlank { editor.expected.deviceName }}",
+                Text("Radio: ${pending.expected.selfName.ifBlank { pending.expected.deviceName }}",
                     style = MaterialTheme.typography.labelMedium)
-                when (operation) {
-                    RadioConfigOperation.NAME, RadioConfigOperation.RENAME_CHANNEL -> {
-                        OutlinedTextField(value, { value = it }, label = { Text("Name") }, singleLine = true,
-                            supportingText = { Text("${value.trim().toByteArray(Charsets.UTF_8).size}/31 UTF-8 bytes") },
-                            isError = !validRadioConfigName(value.trim()) ||
-                                (operation == RadioConfigOperation.RENAME_CHANNEL && value.trim().startsWith("#")))
-                        Text(if (operation == RadioConfigOperation.NAME)
-                            "Changes the radio's advertised name. No advert is sent automatically."
-                            else "Renames ${editor.channelName} in slot ${editor.first} without changing its key. Existing local history stays separate.")
-                    }
-                    RadioConfigOperation.POSITION -> if (editor.clearPosition) {
-                        Text("Write the radio's empty-position value (0, 0). Sharing remains off.")
-                    } else {
-                        OutlinedTextField(value, { value = it }, label = { Text("Latitude (decimal degrees)") }, singleLine = true)
-                        OutlinedTextField(secondValue, { secondValue = it }, label = { Text("Longitude (decimal degrees)") }, singleLine = true)
-                        Text("Enter coordinates you are authorized to share. Sharing remains off. Use Clear for 0, 0.")
-                    }
-                    RadioConfigOperation.LOCATION_POLICY -> Text(if (selection == 0)
-                        "Future adverts will omit the stored position. Previously shared positions may remain on other radios."
-                        else "Future adverts may disclose the stored position to other radios. Enable only if you want to share it. This does not send an advert.")
-                    RadioConfigOperation.CLOCK -> Text("Set the connected radio's clock to this phone's current time.")
-                    RadioConfigOperation.AUTO_ADD -> Text(if (selection == 0)
-                        "Allow the companion to add newly heard contacts automatically."
-                        else "Stop automatically adding newly heard contacts. Existing contacts remain.")
-                    RadioConfigOperation.PATH_HASH -> {
-                        Text("Changes the path hash size the radio uses for outgoing paths. Choose the network-compatible size.")
-                        for (bytes in 1..3) Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = selection == bytes, onClick = { selection = bytes })
-                            Text("$bytes byte(s)")
-                        }
-                    }
-                    RadioConfigOperation.JOIN_PUBLIC -> Text("Add the standard Public channel to a free slot. Traffic is readable by other users of the standard Public channel key.")
-                    RadioConfigOperation.JOIN_HASHTAG -> {
-                        OutlinedTextField(value, { value = it }, label = { Text("#channel") }, singleLine = true,
-                            isError = value.isNotBlank() && normalizedHashtag(value) == null)
-                        Text("Use 1–30 letters, numbers, hyphens or underscores. The normalized hashtag determines its publicly derivable key.")
-                        normalizedHashtag(value)?.let { Text("Channel: $it") }
-                    }
-                    RadioConfigOperation.REMOVE_CHANNEL -> {
-                        Text("Remove ${editor.channelName} from slot ${editor.first} on this radio? This removes its configuration and key. Local archived chat is retained; private channels cannot be rejoined here.")
-                        if (removingPrivate) Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(checked = backupConfirmed, onCheckedChange = { backupConfirmed = it })
-                            Text("I have a separate backup of this private channel or no longer need it.")
-                        }
-                    }
+                Text(pending.description)
+                if (pending.requiresBackup) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = backupConfirmed, onCheckedChange = { backupConfirmed = it })
+                    Text("I have a separate backup of this private channel or no longer need it.")
                 }
-                if (!sameTarget) Text("Radio or settings changed. Cancel and open this editor again.", color = MaterialTheme.colorScheme.error)
+                if (!sameTarget) Text("Radio or settings changed. Cancel and review the current values.",
+                    color = MaterialTheme.colorScheme.error)
                 else if (!live.radioConfig.available) Text("Waiting for the radio to become ready.")
-                else if (request == null || !request.validFor(live)) Text("Enter valid, non-conflicting settings.", color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = { TextButton(onClick = { request?.let(onApply) }, enabled = canApply) { Text("Apply") } },
+        confirmButton = { TextButton(onClick = onConfirm, enabled = canConfirm) { Text("Confirm") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

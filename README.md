@@ -121,11 +121,11 @@ Open a chat and choose its three-dot menu → Clear local history. Confirm to re
 
 The prior name-keyed `meshtop_chat_history.db` remains unchanged. If it exists, MESH → Legacy history (read-only) browses its old named profiles and transcripts; no automatic import or send is allowed because their radio identity cannot be proven. The new `meshtop_chat_history_v2.db` uses verified identities. It remains local and unencrypted beyond Android's normal device/app-private storage protections. SQLite work runs on a bounded serialized IO path, with coalesced writes and load/save failure feedback. A failed load does not overwrite that radio's stored archive; session messages remain usable. A sudden process kill can lose outstanding uncommitted changes; allow the status to reach Local history saved before stopping the app.
 
-## Radio settings (0.4.1-36)
+## Radio settings (0.4.1-36; inline editors from 0.4.1-37)
 
-Open **MESH → Radio settings** to view the verified connected companion's identity, firmware, battery, RF parameters and configured channel slots. Android application preferences remain in their existing Settings screen.
+Open **MESH → Radio settings** to view the verified connected companion's identity, firmware, battery, RF parameters and configured channel slots. Android application preferences remain in their existing Settings screen. Configurable text values are prefilled in editable inputs and supported modes use dropdown fields. Each field or position pair has its own Save button; unchanged or invalid values cannot be saved. Save writes only that setting, with the same radio identity checks and command result handling. Routine edits need no separate dialog; enabling location sharing, clearing coordinates, removing a channel, joining Public and clock sync retain confirmation. RF information remains read-only.
 
-- Advertised name: review, then Apply (31 UTF-8 bytes maximum). No automatic advert is sent.
+- Advertised name: edit the inline field, then Save (31 UTF-8 bytes maximum). No automatic advert is sent.
 - Stored radio coordinates: explicitly turn advert location sharing off before editing or clearing the radio's position. Latitude/longitude are decimal degrees rounded to microdegrees. A stored position is not a phone GPS fix; Null Island (0, 0) is the protocol's empty-position sentinel. Enable sharing only in its own separate confirmation. Already shared positions may remain on other radios. No background GPS or automatic advert.
 - Radio clock: manually synchronize from the phone. Auto-add contacts and known path hash sizes (1–3 bytes) are editable; unrecognized modes are left untouched. Other parameter bytes are preserved when editing auto-add or advert policy.
 - Channels: join Public or a normalized hashtag in a free slot, rename a private channel without changing the key, or explicitly remove a selected slot. All slots must have been read successfully; duplicate keys/names and full capacity are rejected. Raw private secrets are never copied to Android/UI/logs. Read-back checks the exact slot, name and key before marking success. Removing a channel removes its key from the radio, not its saved local chat. Private keys cannot be restored using this screen. Existing archive/drafts remain scoped to their verified channel identities.
@@ -141,6 +141,13 @@ Open **MESH → Radio settings** to view the verified connected companion's iden
 5. With disposable Public/hashtag test slots, join, reject duplicates, verify read-back, remove and reconnect. For private rename use a disposable channel whose key has been backed up separately; verify its key remains unchanged and old history stays separate. Never remove a private channel without its backup. Check existing messaging and map behavior.
 6. Interrupt a settings write in flight and verify that uncertainty is reported, settings edits are blocked and no automatic retry occurs. Reconnect and check actual values before deciding whether to retry.
 7. Check small phones/landscape: settings list and confirmation body scroll; Apply and Cancel remain reachable.
+
+### PR #37 inline settings manual validation (not run by contributor)
+
+1. Open MESH → Radio settings: check that advertised name, stored latitude/longitude, location policy, auto-add, supported path hash and private channel names show their current reported values in input fields. Each Save button is below its corresponding field or position pair.
+2. Change name and auto-add without saving. Wait for radio polling, scroll away and back, and verify drafts remain. Save only name; confirm auto-add on the radio has not changed, then save it separately. Reconnect and verify both accepted values. Revert test settings.
+3. Confirm invalid/unchanged values cannot be saved, duplicate hashtag/channel names are rejected and rejected writes retain the input. Verify one command at a time and no automatic transmission. Check sharing opt-in, coordinate clear and private removal confirmations; cancel must send no command.
+4. Rotate the phone and use the software keyboard; ensure inputs and Save remain reachable by scrolling. Switch radios or reconnect before saving a draft; the new link must display its own reported values, not reuse the previous draft. RF values remain informational.
 
 ## Protocol regression test
 On a host with a C++20 compiler:
