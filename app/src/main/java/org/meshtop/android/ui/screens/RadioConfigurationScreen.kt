@@ -99,7 +99,7 @@ private fun RadioConfigurationForm(snapshot: RadioSnapshot, vm: RadioViewModel, 
         }
     }
 
-    Column(Modifier.fillMaxSize().imePadding()) {
+    Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back to MESH") }
             Text("Radio settings", style = MaterialTheme.typography.titleLarge)
