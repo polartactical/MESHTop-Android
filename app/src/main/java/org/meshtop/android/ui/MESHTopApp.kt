@@ -54,6 +54,7 @@ import org.meshtop.android.ui.screens.RadioSnapshot
 import org.meshtop.android.ui.screens.AdvertSendState
 import org.meshtop.android.ui.screens.LiveMapScreen
 import org.meshtop.android.ui.screens.PacketFeedScreen
+import org.meshtop.android.ui.screens.diagnosticParseSummary
 import org.meshtop.android.ui.screens.MyNodesScreen
 import org.meshtop.android.ui.screens.MyNodesViewModel
 import org.meshtop.android.ui.screens.AppPreferences
@@ -70,11 +71,22 @@ private val Teal = Color(0xFF39C6A5)
 private val Muted = Color(0xFF91A4AA)
 private val Amber = Color(0xFFFFB45C)
 
-private val tabs = listOf("MAP", "FEED", "CHATTER", "MY NODES", "MESH", "STATUS")
+private val tabs = listOf(
+    "MAP" to Icons.Default.Map,
+    "FEED" to Icons.Default.List,
+    "MY NODES" to Icons.Default.Hub,
+    "MESH" to Icons.Default.Message,
+    "STATUS" to Icons.Default.MonitorHeart
+)
+
+private fun isMainTab(page: String) = tabs.any { it.first == page }
 
 @Composable
 fun MESHTopApp(vm: RadioViewModel = viewModel()) {
-    var selected by rememberSaveable { mutableStateOf("MAP") }
+    var savedPage by rememberSaveable { mutableStateOf("MAP") }
+    // A restored page from an older build (including CHATTER) must not
+    // leave the app on a hidden or unselected destination.
+    val selected = savedPage.takeIf { it == "SETTINGS" || isMainTab(it) } ?: "MAP"
     var settingsFrom by rememberSaveable { mutableStateOf("STATUS") }
     val settings: AppSettingsViewModel = viewModel()
     val offlineMaps: OfflineMapPackViewModel = viewModel()
@@ -83,10 +95,10 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
     val openSettings: () -> Unit = {
         if (selected != "SETTINGS") {
             settingsFrom = selected
-            selected = "SETTINGS"
+            savedPage = "SETTINGS"
         }
     }
-    val closeSettings: () -> Unit = { selected = settingsFrom.takeIf { it in tabs } ?: "STATUS" }
+    val closeSettings: () -> Unit = { savedPage = settingsFrom.takeIf(::isMainTab) ?: "STATUS" }
     val screenView = LocalView.current
     // Keep the display on only while the app's view is visible; no wake lock or background service.
     DisposableEffect(screenView, preferences.keepScreenAwake) {
@@ -117,12 +129,11 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
         combine(vm.snapshot, vm.nodeArchive) { radio, archive -> radio to archive }
             .collect { (radio, archive) -> watches.observe(radio, archive) }
     }
-    val icons = listOf(Icons.Default.Map, Icons.Default.List, Icons.Default.Forum, Icons.Default.Hub, Icons.Default.Message, Icons.Default.MonitorHeart)
 
     // Child handlers (conversation/contact details and simulation) have priority.
     // At the root Map, leave Back to Android rather than trapping the user.
     BackHandler(enabled = selected != "MAP") {
-        if (selected == "SETTINGS") closeSettings() else selected = "MAP"
+        if (selected == "SETTINGS") closeSettings() else savedPage = "MAP"
     }
 
     MaterialTheme(colorScheme = darkColorScheme(primary = Teal, background = Ink, surface = Panel, onBackground = Color.White, onSurface = Color.White)) {
@@ -137,8 +148,8 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
             Scaffold(containerColor = Ink, bottomBar = {
                 if (!imeVisible && !useRail) {
                     NavigationBar(containerColor = Panel) {
-                        tabs.forEachIndexed { index, tab ->
-                            NavigationBarItem(selected = selected == tab, onClick = { selected = tab }, icon = { NavigationTabIcon(icons[index], tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
+                        tabs.forEach { (tab, icon) ->
+                            NavigationBarItem(selected = selected == tab, onClick = { savedPage = tab }, icon = { NavigationTabIcon(icon, tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
                         }
                     }
                 }
@@ -156,8 +167,8 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                tabs.forEachIndexed { index, tab ->
-                                    NavigationRailItem(selected = selected == tab, onClick = { selected = tab }, icon = { NavigationTabIcon(icons[index], tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
+                                tabs.forEach { (tab, icon) ->
+                                    NavigationRailItem(selected = selected == tab, onClick = { savedPage = tab }, icon = { NavigationTabIcon(icon, tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
                                 }
                             }
                             // Keep app settings fixed outside the rail's scrollable destinations.
@@ -234,23 +245,8 @@ private fun MainPage(
         "STATUS" -> DiagnosticsScreen(vm, preferences.showRecentProtocolEvents, openSettings)
         "MAP" -> LiveMapScreen(vm, settings, offlineMaps)
         "FEED" -> PacketFeedScreen(vm, preferences.openSavedAnalytics)
-        "CHATTER" -> PlaceholderScreen("CHATTER", "Regional channel activity from CoreScope will appear here.", Icons.Default.Forum)
         "MY NODES" -> MyNodesScreen(watches)
-        else -> PlaceholderScreen("RADIO STATUS", "Companion connection, radio health, packet rate and data-source diagnostics.", Icons.Default.MonitorHeart)
-    }
-}
-
-@Composable
-private fun PlaceholderScreen(title: String, description: String, icon: androidx.compose.ui.graphics.vector.ImageVector) {
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Text(title, color = Teal, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp)
-        Surface(color = Panel, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxSize()) {
-            Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(icon, null, tint = Teal, modifier = Modifier.size(54.dp))
-                Spacer(Modifier.height(14.dp))
-                Text(description, color = Muted, fontSize = 14.sp)
-            }
-        }
+        else -> LiveMapScreen(vm, settings, offlineMaps)
     }
 }
 
@@ -270,7 +266,7 @@ private fun DiagnosticsScreen(vm: RadioViewModel, showRecentEvents: Boolean, ope
         "Syncing" -> "Waiting for R_READY / initial synchronization"
         else -> "Not ready (${radio.stateName})"
     }
-    val diagnosticReport = remember(ble, radio, transport, handshakeStatus, parseError, rawSnapshot, protocolEvents, pumpStatus, historyStatus) {
+    val diagnosticReport = remember(ble, radio, transport, handshakeStatus, parseError, protocolEvents, pumpStatus, historyStatus) {
         buildString {
             appendLine("MESHTop Android diagnostics")
             appendLine("App version: ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})")
@@ -284,8 +280,8 @@ private fun DiagnosticsScreen(vm: RadioViewModel, showRecentEvents: Boolean, ope
             appendLine("TX: ${ble.txProperties}; RX: ${ble.rxProperties}; write mode: ${ble.writeMode}")
             appendLine("Notifications: ${ble.localNotifications}; CCCD: ${ble.cccdStatus}")
             appendLine("Protocol: ${radio.stateName} — ${radio.status}")
-            appendLine("Snapshot parse error: $parseError")
-            if (parseError != "None") appendLine("Raw native snapshot: $rawSnapshot")
+            appendLine("Snapshot parse error: ${diagnosticParseSummary(parseError)}")
+            if (parseError != "None") appendLine("Raw native snapshot omitted from copied report")
             appendLine("Recent native protocol events:")
             protocolEvents.takeLast(40).forEach { appendLine(it) }
             appendLine("Handshake: $handshakeStatus")
@@ -294,8 +290,8 @@ private fun DiagnosticsScreen(vm: RadioViewModel, showRecentEvents: Boolean, ope
             appendLine("Advert command: ${radio.advertState} · mode=${if (radio.advertFlood) "flood" else "direct"} · radioError=${radio.advertErrorCode}")
             appendLine("RX frames/bytes: ${ble.receivedFrames}/${ble.receivedBytes}; TX queued/completed/bytes: ${ble.transmittedFramesQueued}/${ble.transmittedFramesCompleted}/${ble.transmittedBytes}")
             appendLine("Write queue/errors: ${ble.writeQueueDepth}/${ble.writeErrors}")
-            appendLine("Last RX: ${ble.lastRxAt} ${ble.lastRxHex}")
-            appendLine("Last TX: ${ble.lastTxAt} ${ble.lastTxHex}")
+            appendLine("Last RX: ${ble.lastRxAt}")
+            appendLine("Last TX: ${ble.lastTxAt}")
             appendLine("Last event: ${ble.lastEvent}")
         }
     }
@@ -310,10 +306,14 @@ private fun DiagnosticsScreen(vm: RadioViewModel, showRecentEvents: Boolean, ope
         }
         Text("BLE / PROTOCOL DIAGNOSTICS", color = Teal, fontSize = 13.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
         OutlinedButton(onClick = {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("MESHTop diagnostics", diagnosticReport))
-            Toast.makeText(context, "Diagnostics copied", Toast.LENGTH_SHORT).show()
+            val copied = runCatching {
+                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    ?: error("Clipboard unavailable")
+                clipboard.setPrimaryClip(ClipData.newPlainText("MESHTop diagnostics", diagnosticReport))
+            }.isSuccess
+            Toast.makeText(context, if (copied) "Diagnostics copied" else "Could not copy diagnostics", Toast.LENGTH_SHORT).show()
         }) { Text("Copy diagnostic report") }
+        Text("Copied diagnostics omit raw frames and snapshot JSON, but contain radio identifiers.", color = Muted, fontSize = 10.sp)
         DiagnosticCard("APPLICATION BUILD", listOf(
             "MESHTop version" to BuildConfig.VERSION_NAME,
             "Version code" to BuildConfig.VERSION_CODE.toString(),
@@ -374,7 +374,7 @@ private fun DiagnosticsScreen(vm: RadioViewModel, showRecentEvents: Boolean, ope
             "Snapshot parser" to parseError
         ))
         if (parseError != "None") {
-            DiagnosticCard("RAW NATIVE SNAPSHOT", listOf("JSON (truncated)" to rawSnapshot))
+            DiagnosticCard("RAW NATIVE SNAPSHOT (LOCAL VIEW)", listOf("JSON (truncated)" to rawSnapshot))
         }
         if (showRecentEvents && protocolEvents.isNotEmpty()) {
             DiagnosticCard("RECENT NATIVE EVENTS", protocolEvents.takeLast(24).mapIndexed { index, event ->
@@ -409,6 +409,7 @@ private fun DiagnosticCard(title: String, rows: List<Pair<String, String>>) {
 private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, compactLayout: Boolean) {
     val devices by vm.devices.collectAsState()
     val scanning by vm.scanning.collectAsState()
+    val scanError by vm.scanError.collectAsState()
     val transport by vm.transportState.collectAsState()
     val snapshot by vm.snapshot.collectAsState()
     val ble by vm.bleDiagnostics.collectAsState()
@@ -489,7 +490,7 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, c
         arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
     }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        if (result.values.all { it }) vm.startScan()
+        if (permissions.all { result[it] == true }) vm.startScan() else vm.scanPermissionDenied()
     }
     // One bounded LazyColumn for everything, including connection controls.
     // They scroll away rather than permanently consuming the list's height.
@@ -528,6 +529,7 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, c
                             OutlinedButton(onClick = { requestConnectionAction("Disconnect") }) { Text("Disconnect") }
                             OutlinedButton(onClick = { requestConnectionAction("Reconnect") }, enabled = ble.deviceAddress != "—" && ble.deviceAddress.isNotBlank()) { Text("Reconnect") }
                         }
+                        scanError?.let { Text(it, color = Amber, fontSize = 11.sp) }
                         HorizontalDivider(color = Muted.copy(alpha = 0.25f), modifier = Modifier.padding(vertical = 4.dp))
                     } else {
                         if (scanning) Text("Scanning for radios…", color = Teal, fontSize = 11.sp)

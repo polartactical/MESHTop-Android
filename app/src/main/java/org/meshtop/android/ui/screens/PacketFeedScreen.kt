@@ -1,6 +1,7 @@
 package org.meshtop.android.ui.screens
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.FilterChip
@@ -70,7 +71,7 @@ private fun PacketFeedContent(vm: RadioViewModel) {
         snapshot.heardPackets.sortedByDescending { it.receivedAt }
     }
     val advertPackets = packets.filter { it.type == 0x04 }
-    val locatedAdverts = advertPackets.filter { it.hasLocation }
+    val locatedAdverts = advertPackets.filter { diagnosticLocationAvailable(it.hasLocation, it.latitude, it.longitude) }
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -89,27 +90,33 @@ private fun PacketFeedContent(vm: RadioViewModel) {
         )
         Button(
             onClick = {
-                val export = buildPacketFeedDebugExport(
-                    snapshot = snapshot,
-                    transport = transport,
-                    parseError = parseError,
-                    protocolEvents = protocolEvents,
-                    pumpStatus = pumpStatus,
-                    historyStatus = historyStatus,
-                    ble = ble
-                )
-                val intent = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/json"
-                    putExtra(Intent.EXTRA_SUBJECT, "MESHTop radio debug export")
-                    putExtra(Intent.EXTRA_TEXT, export)
+                try {
+                    val export = buildPacketFeedDebugExport(
+                        snapshot = snapshot,
+                        transport = transport,
+                        parseError = parseError,
+                        protocolEvents = protocolEvents,
+                        pumpStatus = pumpStatus,
+                        historyStatus = historyStatus,
+                        ble = ble
+                    )
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_SUBJECT, "MESHTop radio debug export")
+                        putExtra(Intent.EXTRA_TEXT, export)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Export MESHTop debug data"))
+                } catch (_: Exception) {
+                    Toast.makeText(context, "Could not export debug data", Toast.LENGTH_SHORT).show()
                 }
-                context.startActivity(Intent.createChooser(intent, "Export MESHTop debug data"))
             },
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF34434A), contentColor = Color.White)
         ) {
             Text("EXPORT DEBUG DATA", fontSize = 11.sp, fontWeight = FontWeight.Bold)
         }
+        Text("Debug exports include radio and node identifiers and reported coordinates. Share only with intended recipients.",
+            color = FeedMuted, fontSize = 10.sp)
         if (packets.isEmpty()) {
             Surface(color = FeedPanel, shape = RoundedCornerShape(10.dp)) {
                 Text(
@@ -130,6 +137,7 @@ private fun PacketFeedContent(vm: RadioViewModel) {
                         else -> "PACKET TYPE ${packet.type}"
                     }
                     val identity = packet.name.ifBlank { packet.sender }.ifBlank { packet.key.take(10) }
+                    val hasLocation = diagnosticLocationAvailable(packet.hasLocation, packet.latitude, packet.longitude)
                     val hopText = if (packet.hops.isEmpty()) "direct / none reported" else packet.hops.joinToString(" → ")
                     val timeText = DateFormat.getTimeInstance().format(Date(packet.receivedAt))
                     Surface(color = FeedPanel, shape = RoundedCornerShape(9.dp)) {
@@ -144,9 +152,9 @@ private fun PacketFeedContent(vm: RadioViewModel) {
                             if (identity.isNotBlank()) Text(identity, color = Color.White, fontSize = 12.sp)
                             if (packet.type == 0x04) {
                                 Text(
-                                    if (packet.hasLocation) "Location: ${"%.6f".format(packet.latitude)}, ${"%.6f".format(packet.longitude)}"
+                                    if (hasLocation) "Location: ${"%.6f".format(packet.latitude)}, ${"%.6f".format(packet.longitude)}"
                                     else "Location: not present in decoded advert",
-                                    color = if (packet.hasLocation) FeedTeal else Color(0xFFFFC078),
+                                    color = if (hasLocation) FeedTeal else Color(0xFFFFC078),
                                     fontSize = 10.sp
                                 )
                                 Text("Role: ${packet.role} · Key: ${packet.key.take(12)}", color = FeedMuted, fontSize = 9.sp)
@@ -190,14 +198,15 @@ private fun buildPacketFeedDebugExport(
             })
             put("flood", packet.flood)
             put("hops", JSONArray(packet.hops))
-            put("snr", packet.snr)
+            put("snr", diagnosticNumber(packet.snr) ?: JSONObject.NULL)
             put("rssi", packet.rssi)
             put("packetId", packet.id)
             put("advertKeyPrefix", packet.key.take(12))
             put("advertName", packet.name)
             put("advertRole", packet.role)
-            put("hasLocation", packet.hasLocation)
-            if (packet.hasLocation) {
+            val hasLocation = diagnosticLocationAvailable(packet.hasLocation, packet.latitude, packet.longitude)
+            put("hasLocation", hasLocation)
+            if (hasLocation) {
                 put("latitude", packet.latitude)
                 put("longitude", packet.longitude)
             }
@@ -212,8 +221,9 @@ private fun buildPacketFeedDebugExport(
             put("keyPrefix", contact.key.take(12))
             put("name", contact.name)
             put("type", contact.type)
-            put("hasLocation", contact.hasLocation)
-            if (contact.hasLocation) {
+            val hasLocation = diagnosticLocationAvailable(contact.hasLocation, contact.latitude, contact.longitude)
+            put("hasLocation", hasLocation)
+            if (hasLocation) {
                 put("latitude", contact.latitude)
                 put("longitude", contact.longitude)
             }
@@ -243,7 +253,7 @@ private fun buildPacketFeedDebugExport(
             put("lastTxAt", ble.lastTxAt)
         })
         put("transport", transport)
-        put("snapshotParseError", parseError)
+        put("snapshotParseError", diagnosticParseSummary(parseError))
         put("radio", JSONObject().apply {
             put("state", snapshot.stateName)
             put("status", snapshot.status)
@@ -255,9 +265,9 @@ private fun buildPacketFeedDebugExport(
         put("counts", JSONObject().apply {
             put("packets", snapshot.heardPackets.size)
             put("adverts", adverts.size)
-            put("advertsWithCoordinates", adverts.count { it.hasLocation })
+            put("advertsWithCoordinates", adverts.count { diagnosticLocationAvailable(it.hasLocation, it.latitude, it.longitude) })
             put("contacts", snapshot.contacts.size)
-            put("contactsWithCoordinates", snapshot.contacts.count { it.hasLocation })
+            put("contactsWithCoordinates", snapshot.contacts.count { diagnosticLocationAvailable(it.hasLocation, it.latitude, it.longitude) })
             put("channels", snapshot.channels.size)
             put("conversations", snapshot.conversations.size)
         })

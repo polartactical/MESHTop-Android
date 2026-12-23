@@ -360,31 +360,51 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
     BackHandler(enabled = menuExpanded) { menuExpanded = false }
 
     DisposableEffect(lifecycleOwner, mapView) {
+        var started = false
+        var resumed = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
+                Lifecycle.Event.ON_START -> if (!started) {
+                    mapView.onStart()
+                    started = true
+                }
+                Lifecycle.Event.ON_RESUME -> if (!resumed) {
+                    mapView.onResume()
+                    resumed = true
+                }
+                Lifecycle.Event.ON_PAUSE -> if (resumed) {
+                    mapView.onPause()
+                    resumed = false
+                }
+                Lifecycle.Event.ON_STOP -> if (started) {
+                    mapView.onStop()
+                    started = false
+                }
                 else -> Unit
             }
+            Unit
         }
+        // addObserver synchronizes the observer to the current lifecycle.
+        // Calling onStart/onResume manually as well duplicates those callbacks.
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) mapView.onStart()
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onResume()
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onPause()
-            if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) mapView.onStop()
+            if (resumed) mapView.onPause()
+            if (started) mapView.onStop()
             mapView.onDestroy()
         }
     }
 
-    LaunchedEffect(mapView) {
+    DisposableEffect(mapView) {
+        var accepting = true
         mapView.getMapAsync { readyMap ->
-            map = readyMap
-            readyMap.uiSettings.isAttributionEnabled = true
+            if (accepting) {
+                map = readyMap
+                readyMap.uiSettings.isAttributionEnabled = true
+            }
         }
+        // A late map-ready callback must not publish a discarded MapView.
+        onDispose { accepting = false }
     }
 
     // Every style change discards its style sources/layers. Recreate route layers

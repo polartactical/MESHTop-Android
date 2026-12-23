@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.0-35 (persistent conversation history).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-42 (first-release stabilization).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -23,7 +23,7 @@ The release build must be signed by the project owner before distribution. The r
 ## MeshCore radio
 The app targets MeshCore Companion Radio BLE firmware using the Nordic UART service. The UUIDs and protocol implementation are imported from the upstream project. The Android BLE layer transports complete notification/write frames to the upstream C++ `st::Companion` implementation through JNI.
 
-The app discovers MeshCore radios, connects over Nordic UART, completes the companion handshake, and supports direct and channel messaging. The MapLibre live map displays geolocated contacts and adverts, a local packet feed, saved node locations, and complete or partial routes using only adjacent resolved hops. CoreScope remains a future increment.
+The app discovers MeshCore radios, connects over Nordic UART, completes the companion handshake, and supports direct and channel messaging. The MapLibre live map displays geolocated contacts and adverts, a local packet feed, saved node locations, and complete or partial routes using only adjacent resolved hops. CoreScope and its unfinished CHATTER tab are excluded from the first stable release.
 
 ## Offline maps (0.4.0-24)
 
@@ -181,6 +181,16 @@ Manual device validation (not built or tested by the contributor):
 - Expand/collapse Bluetooth, scan for radios, and verify candidate selection, stop, reconnect/disconnect confirmations and automatic expansion when disconnected.
 - Tap the pinned application settings cog, return using Back, then open Radio settings from MESH. Scroll the navigation rail to check all destinations, including STATUS.
 - Rotate back to portrait, open a channel/direct conversation and type with the keyboard; check the PR #40 composer layout and navigation restoration.
+
+## First-release stabilization (0.4.1-42)
+
+The app now has five navigation destinations: MAP, FEED, MY NODES, MESH and STATUS. The unused CHATTER/CoreScope placeholder has been removed from bottom navigation and landscape rail; no real radio feature was removed. If Android restores an old CHATTER selection, the app opens MAP instead.
+
+Bluetooth scan failures/denied permissions are reported in the connection panel instead of allowing scanner access errors to escape; cleanup attempts both disconnect and close even when Bluetooth permission is revoked. MapLibre receives a single lifecycle start/resume notification per transition and ignores a map-ready callback after disposal.
+
+FEED debug exports preserve the schema and identifiers, but unknown/non-finite SNR is JSON null and invalid/unset positions have no coordinates. Failed export or clipboard operations report an error rather than crashing. Copied STATUS diagnostics omit raw native snapshot JSON, raw RX/TX hex and parser source text; the detailed raw view remains on the phone. Review all reports before sharing: identifiers and reported node locations may still be present.
+
+Feature freeze: target 0.5.0 as the first stable public release. CoreScope, geofencing and other major new features are deferred. See [release stability audit](docs/RELEASE_STABILITY_AUDIT.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md) for outstanding acceptance checks. No contributor build, automated test execution or hardware validation has been performed for PR #42.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

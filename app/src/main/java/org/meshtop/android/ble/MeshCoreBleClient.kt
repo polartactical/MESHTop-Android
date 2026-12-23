@@ -168,8 +168,10 @@ class MeshCoreBleClient(
         // reset a newly connected session or publish stale notifications.
         val previous = gatt
         gatt = null
-        previous?.disconnect()
-        previous?.close()
+        // A revoked Bluetooth permission must not prevent local cleanup.
+        // Attempt close even when the platform rejects disconnect.
+        runCatching { previous?.disconnect() }
+        runCatching { previous?.close() }
     }
 
     fun sendFrame(frame: ByteArray) {

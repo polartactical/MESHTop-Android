@@ -142,6 +142,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val scanner = BleScanner()
     val devices = scanner.devices.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val scanning = scanner.scanning.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+    val scanError = scanner.error
 
     private val nativeLock = Any()
     private val nativeHandle = NativeMeshCore.nativeCreate(chatHistorySalt(app))
@@ -536,6 +537,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun startScan() { scanner.start() }
+    fun scanPermissionDenied() { scanner.permissionDenied() }
     fun stopScan() { scanner.stop() }
 
     fun connect(address: String, name: String) {
