@@ -32,11 +32,11 @@
 - Packet paths depend on the radio's receive log and known contact coordinates. A radio with no geolocated contacts can show the basemap and packet feed but no mapped route.
 - The path renderer intentionally does not invent positions for unknown repeater hops. Repeater coverage and multi-hop path rendering still need real network testing.
 - CoreScope has not been connected in this increment. Radio-originated data remains local; there is no upload path.
-- Verify MapLibre rendering, node markers, packet feed updates and path overlays on the user's Android device. The GitHub CI build is the compile/test gate.
+- Verify MapLibre rendering, node markers, packet feed updates and path overlays on the user's Android device. For the current workflow, the project owner compiles and tests locally; do not trigger a GitHub build for contributor PRs.
 
-### Next Phase 5 increments
+### Original Phase 5 increments (historical)
 1. Validate packet metadata and path rendering with two radios; add route/trace overlays using actual companion trace results.
-2. Implement CoreScope as a strictly read-only, opt-in source, with tests proving radio-only mode never contacts it and radio-originated data is never uploaded.
+2. CoreScope read-only opt-in source (deferred beyond the first stable release); if resumed, radio-only mode must never contact it and radio-originated data must never be uploaded.
 3. Add filters, map style controls and node selection/details.
 4. Implement and test PMTiles v3 offline map packs, including attribution and storage limits.
 
@@ -62,20 +62,34 @@
 - PR #39 (0.4.1-39): selected map node shows approximate horizontal LOS distance from the verified connected radio's stored coordinates, including cached targets with an explicit cached label. No phone location, terrain or packet-path inference.
 - PR #40 (0.4.1-40): keyboard layout correction, one root IME inset owner and explicit activity resize instead of pan; hide global navigation/header during keyboard entry, keep conversation header and composer in the resized window, preserve draft and follow-latest behavior.
 - PR #41 (0.4.1-41): compact connected Bluetooth summary in landscape/short windows with expandable connection details, quick radio settings and advert actions, and a pinned application settings cog outside the scrolling navigation rail; preserve keyboard layout and portrait behavior.
-- Upcoming: geofences for periodic mobile-node adverts (1–2 h): local proximity, fixed containment, and area boundaries; persistent states, deduplication, stale reporting, map overlays and notification management. No continuous GPS tracking or inference between adverts.
-- Later: About section, launcher icon and rebranding after a final name is approved (MeshAtlas is not a candidate). Preserve application ID, update compatibility and upstream credits.
+- PR #42 (0.4.1-42): first stabilization pass, remove the unfinished CHATTER/CoreScope tab; guard BLE scanner access and cleanup, correct map lifecycle duplication, harden diagnostic export and redact raw bytes/snapshot from copied STATUS reports. Static source review only; local compile and device acceptance pending.
 
-## Deferred
-- Encrypted chat storage, export/backup, and explicitly reviewed legacy-history migration remain deferred. The old name-keyed archive remains browseable, not automatically merged.
+## First stable release — 0.5.0 target
 
-## Remaining feature work
-- Extend messaging: emoji picker, attachments/binary messages, message retry, delivery details and richer contact/conversation actions.
-- Extend local history storage with retention controls, export/backup and optional encrypted-at-rest storage; add settings and node watch lists.
-- Port upstream model algorithms for feed, node/route mapping, alerts and My Nodes.
-- Implement CoreScope read-only API/WebSocket integration and privacy tests. Radio-only mode must not contact CoreScope; radio-originated data must never be sent to CoreScope.
-- Implement MapLibre presentation, packet streak overlays, day/night styles and verified PMTiles v3 offline support.
-- Implement settings, diagnostics, notifications and carefully scoped background operation.
-- Phone/tablet layout, accessibility, battery/performance, and Android version testing.
+Feature freeze. Prioritize reliable existing functions rather than introducing new functionality. PR numbers are indicative and may move when regressions are found.
+
+| Planned PR | Scope |
+| --- | --- |
+| #42 | Initial stability audit, targeted low-risk fixes, remove CHATTER, release roadmap |
+| #43 | GATT lifecycle, scan/connection failure recovery, reconnection and background reliability |
+| #44 | Data persistence, message history/replay, retention, cache cleanup and process lifecycle |
+| #45 | Portrait/landscape/tablet, keyboard and accessibility regression sweep |
+| #46 | Approved application name, launcher icon, About section, upstream credits |
+| #47 | Release documentation, privacy review, signing readiness and installation/upgrade checks |
+| #48 | 0.5.0-RC1 candidate, local regression validation and blocking fixes before stable |
+
+Before release, test direct/flood adverts, send/receive and acknowledgements on two radios, scan/disconnect/reconnect and switching radios, history/drafts/retention after app restart, online/offline/radio-only rendering, favorites and filters, long sessions, and portrait/landscape. Repeater and multi-hop claims require a real repeater or must be documented as not fully hardware-validated. Do not describe a radio acceptance as a remote delivery receipt. Keep Map Pack Creator 0.1.0 unchanged. Release signing is owner-controlled.
+
+## Deferred beyond first stable release
+
+- CoreScope backend and CHATTER UI (no active integration).
+- All geofence types and related alerts, including those based on periodic adverts.
+- New background notifications or continuous tracking.
+- Attachments/binary messages, advanced radio configuration and regional presets, private key management.
+- Encrypted chat storage, export/backup, and reviewed legacy-history migration. Old name-keyed archive remains browseable, not automatically merged.
+- Additional upstream algorithms, map styles, packet animations, and major new map/analytics functions.
+
+See [PR #42 stability audit](RELEASE_STABILITY_AUDIT.md) for reviewed risks and targeted fixes.
 
 ## Release outputs
 - Debug APK: `app/build/outputs/apk/debug/app-debug.apk`

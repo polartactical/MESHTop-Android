@@ -1,0 +1,42 @@
+# First-release stability audit — PR #42
+
+Base: `5200228087ffdbef2f80915931d9e69d6f57f616` (PR #41 merged). Target: 0.4.1-42, versionCode 37.
+
+Scope: static review of the Android navigation, scanner/GATT transport, ViewModel/native boundary and polling, map lifecycle, packet feed/diagnostics, archive workers and manifest/build configuration. This is an initial risk-focused audit, not a completed security audit or proof of crash-free operation. No build, tests, workflows or hardware checks were initiated by the contributor.
+
+## Findings addressed in this PR
+
+| Area | Source finding | Change |
+| --- | --- | --- |
+| Navigation | The unanswered CHATTER placeholder appeared in both nav layouts. A saved obsolete selection could leave navigation without an active destination. | Single tab/icon list; remove placeholder; normalize obsolete selection to MAP and obsolete settings-return target to STATUS. |
+| BLE scan | Scanner getter ran outside error handling, scan failures were silent, and fake fallback addresses could not be resolved. An empty permission result could start scanning. | Guard scanner lookup/start and publish errors; require a complete grant, reject invalid addresses, ignore results when not scanning and prevent repeated starts. |
+| GATT cleanup | If disconnect threw after permissions changed, close was skipped. | Attempt disconnect and close independently after locally detaching the GATT session. |
+| Map lifecycle | Registering a lifecycle observer catches it up to the current state; manually repeating start/resume duplicated transitions. The asynchronous ready callback could publish a map after disposal. | Track start/resume transitions for balanced cleanup; remove duplicate lifecycle calls and guard late map-ready callbacks. |
+| Debug export | Missing JSON numeric fields parse as NaN; Android JSONObject rejects non-finite numbers, potentially throwing when the user taps Export. Invalid reported coordinates could also be serialized. | Finite SNR or JSON null, shared coordinate validity, consistent counts, handled chooser/serialization failure. |
+| Diagnostics | Copied STATUS report contained raw frame hex and raw snapshot JSON on parse failure. Parser messages can quote input. | Copy timestamps/metadata/trace and parser type, not raw payloads or snapshot JSON; retain detailed local view, disclose identifiers and coordinate contents. Clipboard exceptions produce an error message. |
+
+Pure helper regression-test source covers finite/missing signal values, valid/rejected coordinates, and parser summaries. Tests have not been run.
+
+## Open stability risks / release blockers
+
+| Priority | Review finding / uncertainty | Next |
+| --- | --- | --- |
+| High | GATT callbacks check the current object but check/use can race with a new connection. Pairing/service discovery/descriptor operations and immediate write rejection paths need consistent failure recovery, including permission changes. Scan callbacks are not bound to a unique scan generation. | #43: serialized lifecycle/session fencing, timeouts and device validation; no automatic message retransmission. |
+| High | A failed or interrupted handshake can leave a history transition waiting for verified identity; never merge histories by name or reuse a stale send destination. | #43/#44: verify a failed connection restores only read-only history, test radio switching and identity changes. |
+| High | Async chat/traffic writes and ViewModel teardown need a clear durability boundary. Cancellation can leave pending writes; history-store closing may wait for a DB worker. | #44: test background/process death, retention and revision flush before defining any persistence guarantees. |
+| Medium | The protocol pump runs regularly even when no link is ready; polling/observer work and Android background power policy are not yet characterized. | #43: profile battery/CPU and align expectations with Android lifecycle; do not claim guaranteed background monitoring. |
+| Medium | Map style callbacks, listener disposal, native annotations and memory pressure across repeated map opens/rotations require real-device regression testing. | #45: exercise online/offline/radio-only transitions, foreground/background and repeated navigation. |
+| Medium | Diagnostic exports intentionally include identities, packet metadata and reported locations. Local raw displays can be sensitive; copied metadata is not anonymous. | #47: review privacy wording and share flows; maintain local-only radio data. |
+| Release | Multi-hop repeater hardware validation and hour-long analytics/retention acceptance remain incomplete. Signing/upgrade/release configuration not verified. | Owner tests or document limitations before stable. Preserve application ID and user data. |
+
+## Owner acceptance checklist
+
+- [ ] Compile locally. Confirm version 0.4.1-42 / versionCode 37.
+- [ ] Check five tabs, their correct icons, app settings and Back in both orientations. Upgrade from prior build without clearing data.
+- [ ] Deny Bluetooth permission, retry with permission granted, test Bluetooth off/on, scan/stop, connect and disconnect. Check the error is visible and existing message/advert functions still work.
+- [ ] Open and close MAP repeatedly, switch background/foreground, rotate and switch basemaps (including imported offline packs). Check markers, filters and routes remain usable.
+- [ ] Export FEED debug data with no traffic and with adverts/direct traffic; check JSON remains valid, explicit missing SNR when applicable and correct coordinates/counts. Check share cancellation.
+- [ ] Copy STATUS report. Verify raw frame hex and raw JSON are absent; no credentials or message bodies should be included. Inspect the local view as needed.
+- [ ] Verify direct and channel messages, composer with keyboard, favorite groups and radio settings remain functional.
+
+Keep geofencing and CoreScope deferred. No Android, host, or GitHub build requested in this PR.
