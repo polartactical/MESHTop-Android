@@ -114,7 +114,13 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> watches.setForeground(true)
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY -> watches.setForeground(false)
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_DESTROY -> watches.setForeground(false)
+                Lifecycle.Event.ON_STOP -> {
+                    watches.setForeground(false)
+                    // Scanning is a foreground discovery action, not a
+                    // persistent background task. Keep the existing link alive.
+                    vm.stopScan()
+                }
                 else -> Unit
             }
         }
@@ -508,7 +514,12 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, c
                 Column(Modifier.padding(if (compactLayout) 8.dp else 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(snapshot.stateName.uppercase(), color = if (connected) Teal else Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            val connectionLabel = when {
+                                connected -> snapshot.stateName
+                                ble.connectionState == "Connected" -> snapshot.stateName
+                                else -> ble.connectionState
+                            }
+                            Text(connectionLabel.uppercase(), color = if (connected) Teal else Amber, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             val radioLabel = snapshot.selfName.ifBlank { snapshot.deviceName }
                             if (radioLabel.isNotBlank()) Text(radioLabel, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }

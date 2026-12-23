@@ -17,14 +17,18 @@ Scope: static review of the Android navigation, scanner/GATT transport, ViewMode
 
 Pure helper regression-test source covers finite/missing signal values, valid/rejected coordinates, and parser summaries. Tests have not been run.
 
+## PR #43 follow-up (0.4.1-43)
+
+Source changes address the initial GATT lifecycle findings: per-attempt generation checks, main-looper serialization, stage deadlines, explicit failure cleanup, a bounded foreground-only scan, write backpressure/deadline and read-only fallback after a failed link transition. The idle pump slows without changing the live cadence. These are source-level fixes only; two-radio switching, pairing cancellation, permissions, disconnect/reconnect, background suspension and battery profiling remain unverified on hardware. No foreground service or automatic reconnect/replay is added.
+
 ## Open stability risks / release blockers
 
 | Priority | Review finding / uncertainty | Next |
 | --- | --- | --- |
-| High | GATT callbacks check the current object but check/use can race with a new connection. Pairing/service discovery/descriptor operations and immediate write rejection paths need consistent failure recovery, including permission changes. Scan callbacks are not bound to a unique scan generation. | #43: serialized lifecycle/session fencing, timeouts and device validation; no automatic message retransmission. |
-| High | A failed or interrupted handshake can leave a history transition waiting for verified identity; never merge histories by name or reuse a stale send destination. | #43/#44: verify a failed connection restores only read-only history, test radio switching and identity changes. |
+| High | GATT callbacks check the current object but check/use can race with a new connection. Pairing/service discovery/descriptor operations and immediate write rejection paths need consistent failure recovery, including permission changes. Scan callbacks are not bound to a unique scan generation. | #43 source mitigations implemented; hardware acceptance outstanding, including write failure and stale callbacks. |
+| High | A failed or interrupted handshake can leave a history transition waiting for verified identity; never merge histories by name or reuse a stale send destination. | #43 restores prior history read-only on failure; #44 and hardware tests must verify switching and persistence. |
 | High | Async chat/traffic writes and ViewModel teardown need a clear durability boundary. Cancellation can leave pending writes; history-store closing may wait for a DB worker. | #44: test background/process death, retention and revision flush before defining any persistence guarantees. |
-| Medium | The protocol pump runs regularly even when no link is ready; polling/observer work and Android background power policy are not yet characterized. | #43: profile battery/CPU and align expectations with Android lifecycle; do not claim guaranteed background monitoring. |
+| Medium | The protocol pump runs regularly even when no link is ready; polling/observer work and Android background power policy are not yet characterized. | #43 reduces idle cadence and stops scanning on background; battery/CPU profiling and OS suspension acceptance remain pending. |
 | Medium | Map style callbacks, listener disposal, native annotations and memory pressure across repeated map opens/rotations require real-device regression testing. | #45: exercise online/offline/radio-only transitions, foreground/background and repeated navigation. |
 | Medium | Diagnostic exports intentionally include identities, packet metadata and reported locations. Local raw displays can be sensitive; copied metadata is not anonymous. | #47: review privacy wording and share flows; maintain local-only radio data. |
 | Release | Multi-hop repeater hardware validation and hour-long analytics/retention acceptance remain incomplete. Signing/upgrade/release configuration not verified. | Owner tests or document limitations before stable. Preserve application ID and user data. |

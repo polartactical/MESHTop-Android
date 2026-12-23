@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-42 (first-release stabilization).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-43 (Bluetooth lifecycle stabilization).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -191,6 +191,23 @@ Bluetooth scan failures/denied permissions are reported in the connection panel 
 FEED debug exports preserve the schema and identifiers, but unknown/non-finite SNR is JSON null and invalid/unset positions have no coordinates. Failed export or clipboard operations report an error rather than crashing. Copied STATUS diagnostics omit raw native snapshot JSON, raw RX/TX hex and parser source text; the detailed raw view remains on the phone. Review all reports before sharing: identifiers and reported node locations may still be present.
 
 Feature freeze: target 0.5.0 as the first stable public release. CoreScope, geofencing and other major new features are deferred. See [release stability audit](docs/RELEASE_STABILITY_AUDIT.md) and [implementation plan](docs/IMPLEMENTATION_PLAN.md) for outstanding acceptance checks. No contributor build, automated test execution or hardware validation has been performed for PR #42.
+
+## Bluetooth lifecycle and reconnect (0.4.1-43)
+
+Scan and connection callbacks are isolated to their original attempt. Platform GATT callbacks are dispatched to the main looper and checked against the active generation, GATT object and setup stage before updating the companion. Disconnect or replacement invalidates that attempt before closing it. New connections start cleanly; failed attempts restore available prior history read-only, not a send target.
+
+- Low-latency scans stop automatically after 30 seconds or when the app leaves the foreground. Discovered candidates remain selectable; a new scan replaces the candidate list.
+- Pairing (120 s), GATT connection (30 s), MTU negotiation (12 s), service discovery (15 s) and notification subscription (12 s) have stage timeouts. A failed operation closes the affected session and reports the reason. A subscribed but unverified/syncing companion that receives no frames for 30 seconds is disconnected; a responding long sync is not cut off merely for its duration.
+- BLE writes remain serialized, with backpressure before native dequeue. A rejected, failed or unconfirmed BLE write (6 s) ends the uncertain link without replaying frames. GATT confirmation is not radio/recipient delivery confirmation. Use Reconnect explicitly and review message status before any deliberate retry.
+- If no live link or connection transition remains, the protocol pump waits one second between housekeeping iterations instead of 250 ms. Live pumping remains 40 ms. There is no new foreground service, wake lock, automatic reconnect, retransmission, or guarantee of uninterrupted operation while Android suspends/kills the process.
+- Raw last-frame details reset on each link; aggregate counters remain per app run. STATUS and MESH report actual transport failures. The saved previous radio is available only for reading until an identity is verified again.
+
+Owner acceptance checks (not run):
+1. Scan until the 30-second timeout, stop/restart rapidly, background/return, deny/regrant permission and turn Bluetooth off/on. Check no late scan results replace the new list.
+2. Pair a radio (including cancel/retry if practical). Connect, disconnect during sync, reconnect and quickly switch between two radios; verify the displayed identity and histories never cross.
+3. With each radio, send and receive direct/channel messages and direct/flood adverts. Power off the connected radio during ordinary idle listening and, if practical, during a disposable test message. Check the error, read-only history and manual reconnect; an uncertain message must not resend by itself.
+4. Leave the app connected while rotating and briefly backgrounding/foregrounding and locking/unlocking the phone. Check real receive behavior and battery use; Android may suspend or terminate the connection and no always-on guarantee is claimed.
+5. Verify Radio settings, map, feed, favorites and previous chat drafts still work. No build, automated tests or hardware validation performed by the contributor; pure unit test source covers generation fencing and pump/handshake policy.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

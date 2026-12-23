@@ -31,6 +31,8 @@ import java.util.UUID
 import org.meshtop.android.ble.BleScanner
 import org.meshtop.android.ble.BleDiagnostics
 import org.meshtop.android.ble.MeshCoreBleClient
+import org.meshtop.android.ble.companionHandshakeStalled
+import org.meshtop.android.ble.protocolPumpDelayMs
 import org.meshtop.android.meshcore.NativeMeshCore
 
 data class RadioContact(
@@ -285,14 +287,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         },
         onDiagnostics = { diagnostics -> _bleDiagnostics.value = diagnostics },
         onDisconnected = { reason ->
-            synchronized(nativeLock) {
-                if (!nativeClosed) {
-                    linkReady = false
-                    NativeMeshCore.nativeDisconnected(nativeHandle)
-                    publishSnapshotLocked(readLiveSnapshotLocked())
-                }
-            }
             _transportState.value = reason
+            synchronized(nativeLock) {
+                if (!nativeClosed) finishDisconnectedLocked()
+            }
         },
     )
 
@@ -568,7 +566,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             historySequenceOwners.clear()
             publishSnapshotLocked(readLiveSnapshotLocked())
         }
-        ble.connect(device, name)
+        ble.connect(device, name, address)
         startProtocolPump()
     }
 
@@ -578,16 +576,23 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun disconnect() {
-        synchronized(nativeLock) {
-            if (nativeClosed) return
-            linkReady = false
-            NativeMeshCore.nativeDisconnected(nativeHandle)
-            historyTransition = false
-            if (visibleHistoryKey == null) visibleHistoryKey = previousHistoryKey
-            publishSnapshotLocked(readLiveSnapshotLocked())
-        }
+        // Fence platform callbacks before changing the native session.
         ble.disconnect()
         _transportState.value = "Radio disconnected"
+        synchronized(nativeLock) {
+            if (nativeClosed) return
+            finishDisconnectedLocked()
+        }
+    }
+
+    /** A failed switch/handshake may restore previous history only as read-only.
+     * Never restore a verified send target or replay a queued command. */
+    private fun finishDisconnectedLocked() {
+        linkReady = false
+        NativeMeshCore.nativeDisconnected(nativeHandle)
+        historyTransition = false
+        if (visibleHistoryKey == null) visibleHistoryKey = previousHistoryKey
+        publishSnapshotLocked(readLiveSnapshotLocked())
     }
 
     // A saved direct conversation may not yet exist in a fresh native session.
@@ -764,17 +769,29 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     val elapsed = SystemClock.elapsedRealtime()
                     synchronized(nativeLock) {
                         if (nativeClosed) return@launch
+                        ble.checkDeadlines(elapsed)
+                        // Check before ticking to avoid issuing another command
+                        // on an unresponsive handshake after device suspension.
+                        if (linkReady && elapsed - lastNativeRxElapsed >= 30_000L) {
+                            val beforeTick = readLiveSnapshotLocked()
+                            if (companionHandshakeStalled(true, beforeTick.stateName == "Syncing",
+                                    chatRadioKey(beforeTick) != null, elapsed - lastNativeRxElapsed)) {
+                                ble.abort("Companion handshake stopped responding; reconnect to retry.")
+                            }
+                        }
                         if (linkReady) {
                             if (elapsed - lastTick >= 500) {
                                 NativeMeshCore.nativeTick(nativeHandle)
                                 lastTick = elapsed
                             }
                             for (i in 0 until 16) {
+                                // Check capacity before removing the native frame.
+                                if (!linkReady || !ble.canQueueFrame()) break
                                 val frame = NativeMeshCore.nativePollOutgoing(nativeHandle) ?: break
-                                ble.sendFrame(frame)
+                                if (!ble.sendFrame(frame)) break
                             }
                         }
-                        // Always publish, even if the identity is empty, a parse
+                        // Always publish, even if identity is empty, parsing
                         // fails, or local chat history is unavailable.
                         publishSnapshotLocked(readLiveSnapshotLocked())
                         val drainedEvents = NativeMeshCore.nativeDrainEvents(nativeHandle)
@@ -785,7 +802,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                         if (elapsed - lastHealth >= 1000 || failures > 0) {
                             val quietSeconds = (elapsed - lastNativeRxElapsed).coerceAtLeast(0L) / 1000
                             _pumpStatus.value = when {
-                                !linkReady -> "Running — waiting for BLE notification subscription"
+                                !linkReady && historyTransition -> "Running — waiting for BLE notification subscription"
+                                !linkReady -> "Idle — no active companion link"
                                 quietSeconds >= 90 -> "Running — no radio response for ${quietSeconds}s; reconnect recommended"
                                 else -> "Running — last native RX ${quietSeconds}s ago"
                             }
@@ -799,8 +817,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     failures++
                     _pumpStatus.value = "Protocol pump recovering (${error.javaClass.simpleName}; failure $failures)"
                 }
-                val connected = synchronized(nativeLock) { linkReady }
-                delay(if (failures > 0 || !connected) 250 else 40)
+                val nextDelay = synchronized(nativeLock) {
+                    protocolPumpDelayMs(linkReady, historyTransition, failures > 0)
+                }
+                delay(nextDelay)
             }
         }
     }
@@ -1068,6 +1088,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         scanner.stop()
         ble.disconnect()
+        pumpJob?.cancel()
         synchronized(nativeLock) {
             if (!nativeClosed) {
                 nativeClosed = true
