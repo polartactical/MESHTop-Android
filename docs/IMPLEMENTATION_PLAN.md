@@ -64,6 +64,8 @@
 - PR #41 (0.4.1-41): compact connected Bluetooth summary in landscape/short windows with expandable connection details, quick radio settings and advert actions, and a pinned application settings cog outside the scrolling navigation rail; preserve keyboard layout and portrait behavior.
 - PR #42 (0.4.1-42): first stabilization pass, remove the unfinished CHATTER/CoreScope tab; guard BLE scanner access and cleanup, correct map lifecycle duplication, harden diagnostic export and redact raw bytes/snapshot from copied STATUS reports. Static source review only; local compile and device acceptance pending.
 
+- PR #43 (0.4.1-43): isolate each scan/GATT attempt on the main looper, bound setup and write failure recovery, stop scanning in the background, restore prior history read-only after a failed switch, and slow the idle pump. Manual reconnect only; no automatic transmissions or continuous background guarantees. Local compile and hardware acceptance pending.
+
 ## First stable release — 0.5.0 target
 
 Feature freeze. Prioritize reliable existing functions rather than introducing new functionality. PR numbers are indicative and may move when regressions are found.
