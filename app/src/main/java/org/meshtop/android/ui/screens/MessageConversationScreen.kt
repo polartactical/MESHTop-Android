@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -55,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -67,6 +71,7 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+import org.meshtop.android.ui.conversationWindowLayout
 
 private val ChatPanel = Color(0xFF192328)
 private val ChatTeal = Color(0xFF39C6A5)
@@ -78,6 +83,7 @@ internal fun MessageConversationScreen(
     conversation: RadioConversation,
     snapshot: RadioSnapshot,
     vm: RadioViewModel,
+    imeVisible: Boolean,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -166,10 +172,11 @@ internal fun MessageConversationScreen(
     // The resized app shell already accounts for the IME; the transcript
     // alone receives the remaining height above the fixed composer.
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val compact = maxHeight < 300.dp
-        val veryCompact = maxHeight < 160.dp
+        val layout = conversationWindowLayout(maxWidth.value, maxHeight.value, imeVisible, LocalDensity.current.fontScale)
+        val compact = layout.compact
+        val veryCompact = layout.veryCompact
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 8.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (layout.showHeader) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, "Back", tint = ChatTeal) }
                 Column(Modifier.weight(1f)) {
                     Text(conversation.title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp,
@@ -180,7 +187,7 @@ internal fun MessageConversationScreen(
                         color = ChatMuted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!conversation.isChannel) {
+                if (!conversation.isChannel && !layout.compactActions) {
                     IconButton(
                         enabled = locationMessage != null,
                         onClick = { locationPreview = locationMessage }
@@ -190,14 +197,25 @@ internal fun MessageConversationScreen(
                             tint = if (locationMessage != null) ChatTeal else ChatMuted)
                     }
                 }
-                if (showLatest) IconButton(onClick = {
+                if (showLatest && !layout.compactActions) IconButton(onClick = {
                     scope.launch { if (conversation.messages.isNotEmpty()) listState.animateScrollToItem(conversation.messages.lastIndex) }
                 }) { Icon(Icons.Default.ArrowDownward, "Jump to latest message", tint = ChatTeal) }
                 Box {
                     IconButton(onClick = { historyMenu = true }) {
-                        Icon(Icons.Default.MoreVert, "Conversation history options", tint = ChatTeal)
+                        Icon(Icons.Default.MoreVert, "Conversation options", tint = ChatTeal)
                     }
                     DropdownMenu(expanded = historyMenu, onDismissRequest = { historyMenu = false }) {
+                        if (layout.compactActions && !conversation.isChannel) DropdownMenuItem(
+                            text = { Text("Insert radio location") }, enabled = locationMessage != null,
+                            onClick = { historyMenu = false; locationPreview = locationMessage }
+                        )
+                        if (layout.compactActions && showLatest) DropdownMenuItem(
+                            text = { Text("Jump to latest message") },
+                            onClick = {
+                                historyMenu = false
+                                scope.launch { if (conversation.messages.isNotEmpty()) listState.animateScrollToItem(conversation.messages.lastIndex) }
+                            }
+                        )
                         DropdownMenuItem(
                             text = { Text("Clear local history") },
                             enabled = snapshot.historyCanClear && conversation.messages.isNotEmpty(),
@@ -206,7 +224,7 @@ internal fun MessageConversationScreen(
                     }
                 }
             }
-            HorizontalDivider(color = ChatPanel)
+            if (layout.showHeader && !veryCompact) HorizontalDivider(color = ChatPanel)
             if (conversation.messages.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text("No messages yet.", color = ChatMuted, fontSize = 13.sp)
@@ -223,44 +241,55 @@ internal fun MessageConversationScreen(
                     }
                 }
             }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                IconButton(onClick = { emojiOpen = true }) {
-                    Icon(Icons.Default.EmojiEmotions, "Insert emoji", tint = ChatTeal)
-                }
-                OutlinedTextField(
-                    value = field,
-                    onValueChange = ::changeField,
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text(if (connected) "Message" else "Draft (offline)") },
-                    isError = field.text.isNotBlank() && !validation.canSend,
-                    maxLines = if (veryCompact) 1 else if (compact) 2 else 3,
-                    shape = RoundedCornerShape(14.dp)
-                )
-                IconButton(
-                    enabled = connected && validation.canSend,
-                    onClick = {
-                        if (vm.sendDraft(key, field.text)) {
-                            field = TextFieldValue("")
-                            error = null
-                            scope.launch {
-                                val count = listState.layoutInfo.totalItemsCount
-                                if (count > 0) listState.animateScrollToItem(count - 1)
-                            }
-                        } else error = "Could not queue message. Check the connection and destination."
+            // In the smallest resized IME windows, the input and send action
+            // take priority over transcript height. The byte count and any
+            // validation issue remain reachable by scrolling this compact area.
+            Column(
+                Modifier.fillMaxWidth().then(if (layout.scrollComposer)
+                    Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()) else Modifier),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 8.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    IconButton(onClick = { emojiOpen = true }) {
+                        Icon(Icons.Default.EmojiEmotions, "Insert emoji", tint = ChatTeal)
                     }
-                ) {
-                    Icon(Icons.Default.Send, "Send message", tint = if (connected && validation.canSend) ChatTeal else ChatMuted)
+                    OutlinedTextField(
+                        value = field,
+                        onValueChange = ::changeField,
+                        placeholder = { Text(if (connected) "Message" else "Draft (offline)") },
+                        // The placeholder disappears after typing, so keep an accessible field name.
+                        modifier = Modifier.weight(1f).semantics { contentDescription = if (connected) "Message" else "Offline draft" },
+                        isError = field.text.isNotBlank() && !validation.canSend,
+                        maxLines = if (veryCompact) 1 else if (compact) 2 else 3,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    IconButton(
+                        enabled = connected && validation.canSend,
+                        onClick = {
+                            if (vm.sendDraft(key, field.text)) {
+                                field = TextFieldValue("")
+                                error = null
+                                scope.launch {
+                                    val count = listState.layoutInfo.totalItemsCount
+                                    if (count > 0) listState.animateScrollToItem(count - 1)
+                                }
+                            } else error = "Could not queue message. Check the connection and destination."
+                        }
+                    ) {
+                        Icon(Icons.Default.Send, "Send message", tint = if (connected && validation.canSend) ChatTeal else ChatMuted)
+                    }
                 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = if (veryCompact) Arrangement.End else Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (!veryCompact) Text(if (conversation.isChannel) "No individual channel receipt" else "Direct receipt required for acknowledgment",
+                        modifier = Modifier.weight(1f), color = ChatMuted, fontSize = 9.sp, maxLines = 2)
+                    Text("${validation.bytes}/$MESSAGE_UTF8_LIMIT UTF-8 bytes",
+                        color = if (validation.bytes > MESSAGE_UTF8_LIMIT) ChatAmber else ChatMuted, fontSize = 10.sp)
+                }
+                val issue = error ?: historyStatus.takeIf { it.contains("failed") } ?: validation.problem?.takeIf { field.text.isNotBlank() }
+                issue?.let { Text(it, color = ChatAmber, fontSize = 11.sp) }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(if (conversation.isChannel) "No individual channel receipt" else "Direct receipt required for acknowledgment",
-                    modifier = Modifier.weight(1f), color = ChatMuted, fontSize = 9.sp, maxLines = 2)
-                Text("${validation.bytes}/$MESSAGE_UTF8_LIMIT UTF-8 bytes",
-                    color = if (validation.bytes > MESSAGE_UTF8_LIMIT) ChatAmber else ChatMuted, fontSize = 10.sp)
-            }
-            val issue = error ?: historyStatus.takeIf { it.contains("failed") } ?: validation.problem?.takeIf { field.text.isNotBlank() }
-            issue?.let { Text(it, color = ChatAmber, fontSize = 11.sp) }
         }
     }
 
@@ -351,7 +380,7 @@ internal fun MessageConversationScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ConversationBubble(message: RadioMessage, channel: Boolean, onActions: () -> Unit) {
     val status = deliveryDisplay(message, channel)
@@ -370,7 +399,7 @@ private fun ConversationBubble(message: RadioMessage, channel: Boolean, onAction
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 if (!message.mine && message.who.isNotBlank()) Text(message.who, color = ChatTeal, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                 Text(message.text, color = Color.White, fontSize = 14.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(time, color = ChatMuted, fontSize = 10.sp)
                     if (message.mine) Text(status.title, color = if (status.caution) ChatAmber else ChatTeal, fontSize = 10.sp)
                     else if (message.hops >= 0) Text("${message.hops} reported hops", color = ChatMuted, fontSize = 10.sp)
@@ -426,6 +455,7 @@ private val commonEmoji = listOf(
     "🎉" to "Celebration", "⭐" to "Star", "💯" to "Hundred", "🇮🇸" to "Iceland flag", "👋" to "Wave"
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmojiPicker(onDismiss: () -> Unit, onSelect: (String) -> Unit) {
     AlertDialog(
@@ -433,13 +463,11 @@ private fun EmojiPicker(onDismiss: () -> Unit, onSelect: (String) -> Unit) {
         title = { Text("Insert emoji") },
         text = {
             Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
-                commonEmoji.chunked(5).forEach { group ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(0.dp)) {
-                        group.forEach { (emoji, name) ->
-                            TextButton(onClick = { onSelect(emoji) }, modifier = Modifier.weight(1f)
-                                .semantics { contentDescription = name }, contentPadding = PaddingValues(2.dp)) {
-                                Text(emoji, fontSize = 23.sp, maxLines = 1)
-                            }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    commonEmoji.forEach { (emoji, name) ->
+                        TextButton(onClick = { onSelect(emoji) }, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                            .semantics { contentDescription = name }, contentPadding = PaddingValues(2.dp)) {
+                            Text(emoji, fontSize = 23.sp, maxLines = 1)
                         }
                     }
                 }

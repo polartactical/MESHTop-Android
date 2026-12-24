@@ -31,6 +31,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -147,16 +149,19 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
         // The root alone reserves the keyboard inset. Scaffold consumes its
         // remaining system-bar padding below, so a child screen must not
         // reserve another IME-sized gap. adjustResize prevents window panning.
-        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        val density = LocalDensity.current
+        val imeVisible = WindowInsets.ime.getBottom(density) > 0
         val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
         BoxWithConstraints(Modifier.fillMaxSize().background(Ink).imePadding()) {
-            val shortWindow = maxHeight < 420.dp
-            val useRail = !imeVisible && (landscape || maxWidth >= 600.dp || (shortWindow && maxWidth >= 480.dp))
+            val layout = appWindowLayout(maxWidth.value, maxHeight.value, landscape, imeVisible,
+                preferences.compactHeader, density.fontScale)
+            val shortWindow = layout.shortWindow
+            val useRail = layout.rail
             Scaffold(containerColor = Ink, bottomBar = {
-                if (!imeVisible && !useRail) {
+                if (layout.bottomBar) {
                     NavigationBar(containerColor = Panel) {
                         tabs.forEach { (tab, icon) ->
-                            NavigationBarItem(selected = selected == tab, onClick = { savedPage = tab }, icon = { NavigationTabIcon(icon, tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
+                            NavigationBarItem(selected = selected == tab, onClick = { savedPage = tab }, icon = { NavigationTabIcon(icon, tab, quietCount) }, label = { Text(tab, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }, alwaysShowLabel = false)
                         }
                     }
                 }
@@ -175,7 +180,7 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 tabs.forEach { (tab, icon) ->
-                                    NavigationRailItem(selected = selected == tab, onClick = { savedPage = tab }, icon = { NavigationTabIcon(icon, tab, quietCount) }, label = { Text(tab, fontSize = 9.sp) }, alwaysShowLabel = false)
+                                    NavigationRailItem(selected = selected == tab, onClick = { savedPage = tab }, icon = { NavigationTabIcon(icon, tab, quietCount) }, label = { Text(tab, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }, alwaysShowLabel = false)
                                 }
                             }
                             // Keep app settings fixed outside the rail's scrollable destinations.
@@ -190,14 +195,23 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                     // so a rotation doesn't swap out the entire screen or its Back handler.
                     Column(Modifier.weight(1f).fillMaxHeight().padding(if (imeVisible || shortWindow) 8.dp else if (useRail) 18.dp else 14.dp)) {
                         // While typing, save vertical space for the active page;
-                        // its own header/Back button stays in the visible area.
-                        if (!imeVisible && !shortWindow && !preferences.compactHeader) {
+                        // the active page controls its own compact header and Back action.
+                        if (layout.fullHeader) {
                             Header(onSettings = openSettings, settingsOpen = selected == "SETTINGS" || useRail)
                             Spacer(Modifier.height(if (useRail) 18.dp else 14.dp))
+                        } else if (layout.compactHeader && selected != "SETTINGS") {
+                            // Compact display mode removes the large title, not access to settings.
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("MESHTop", color = Teal, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                IconButton(onClick = openSettings) {
+                                    Icon(Icons.Default.Settings, "Application settings", tint = Teal)
+                                }
+                            }
                         }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             MainPage(selected, vm, watches, settings, preferences, offlineMaps, openSettings, closeSettings,
-                                compactMesh = landscape || (shortWindow && !imeVisible))
+                                compactMesh = layout.compactMesh, imeVisible = imeVisible)
                         }
                     }
                 }
@@ -224,9 +238,11 @@ private fun NavigationTabIcon(
 @Composable
 private fun Header(onSettings: () -> Unit, settingsOpen: Boolean) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Column {
-            Text("MESHTop", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-            Text("ANDROID  ·  MESHCORE COMPANION", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp)
+        Column(Modifier.weight(1f)) {
+            Text("MESHTop", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("ANDROID  ·  MESHCORE COMPANION", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (!settingsOpen) IconButton(onClick = onSettings) {
             Icon(Icons.Default.Settings, contentDescription = "Application settings", tint = Teal)
@@ -244,11 +260,12 @@ private fun MainPage(
     offlineMaps: OfflineMapPackViewModel,
     openSettings: () -> Unit,
     closeSettings: () -> Unit,
-    compactMesh: Boolean
+    compactMesh: Boolean,
+    imeVisible: Boolean
 ) {
     when (page) {
         "SETTINGS" -> AppSettingsScreen(settings, offlineMaps, watches, vm, closeSettings)
-        "MESH" -> RadioScreen(vm, preferences.confirmConnectionActions, compactMesh)
+        "MESH" -> RadioScreen(vm, preferences.confirmConnectionActions, compactMesh, imeVisible)
         "STATUS" -> DiagnosticsScreen(vm, preferences.showRecentProtocolEvents, openSettings)
         "MAP" -> LiveMapScreen(vm, settings, offlineMaps)
         "FEED" -> PacketFeedScreen(vm, preferences.openSavedAnalytics)
@@ -413,7 +430,7 @@ private fun DiagnosticCard(title: String, rows: List<Pair<String, String>>) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, compactLayout: Boolean) {
+private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, compactLayout: Boolean, imeVisible: Boolean) {
     val devices by vm.devices.collectAsState()
     val scanning by vm.scanning.collectAsState()
     val scanError by vm.scanError.collectAsState()
@@ -481,6 +498,7 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, c
             conversation = selectedConversation,
             snapshot = snapshot,
             vm = vm,
+            imeVisible = imeVisible,
             onBack = { selectedConversationId = null }
         )
         return
@@ -590,7 +608,10 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, c
                         }
                         if (conversation.unread > 0) {
                             Surface(color = Teal, shape = RoundedCornerShape(12.dp)) {
-                                Text(conversation.unread.toString(), color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                Text(conversation.unread.toString(), color = Ink, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).semantics {
+                                        contentDescription = "${conversation.unread} unread messages"
+                                    })
                             }
                         }
                         Icon(Icons.Default.ChevronRight, null, tint = Muted)
@@ -631,7 +652,9 @@ private fun RadioScreen(vm: RadioViewModel, confirmConnectionActions: Boolean, c
                         }
                         // A separate, visible affordance for all contact roles, including
                         // companion nodes that normally open the conversation when tapped.
-                        TextButton(onClick = { selectedContactKey = contact.key }) {
+                        TextButton(onClick = { selectedContactKey = contact.key }, modifier = Modifier.semantics {
+                            contentDescription = "Manage ${contact.name.ifBlank { contact.key.take(12) }}"
+                        }) {
                             Text("Manage", color = Teal, fontSize = 11.sp)
                         }
                     }
@@ -732,7 +755,7 @@ private fun AdvertControls(snapshot: RadioSnapshot, vm: RadioViewModel, compactL
             },
             // Keep transmission actions outside the scrolling text area, including in landscape.
             confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = { send(false) }, enabled = enabled) { Text("Direct") }
                     TextButton(onClick = { send(true) }, enabled = enabled) { Text("Flood") }
                 }
@@ -758,6 +781,7 @@ private fun contactRoleIcon(type: Int): androidx.compose.ui.graphics.vector.Imag
     else -> Icons.Default.Person
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ContactDetailsScreen(
     contact: RadioContact,
@@ -794,13 +818,13 @@ private fun ContactDetailsScreen(
                 Icon(Icons.Default.Chat, null); Spacer(Modifier.width(7.dp)); Text("Open direct message")
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = connected, onClick = { vm.setFavorite(contact.key, !contact.favorite) }, modifier = Modifier.weight(1f)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            OutlinedButton(enabled = connected, onClick = { vm.setFavorite(contact.key, !contact.favorite) }) {
                 Icon(if (contact.favorite) Icons.Default.Star else Icons.Default.StarBorder, null)
                 Spacer(Modifier.width(5.dp))
                 Text(if (contact.favorite) "Unfavorite" else "Favorite")
             }
-            OutlinedButton(enabled = connected, onClick = { vm.shareContact(contact.key) }, modifier = Modifier.weight(1f)) {
+            OutlinedButton(enabled = connected, onClick = { vm.shareContact(contact.key) }) {
                 Icon(Icons.Default.Share, null); Spacer(Modifier.width(5.dp)); Text("Share")
             }
         }

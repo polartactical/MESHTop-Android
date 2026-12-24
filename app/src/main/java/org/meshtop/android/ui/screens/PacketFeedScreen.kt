@@ -3,6 +3,8 @@ package org.meshtop.android.ui.screens
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.FilterChip
 import androidx.compose.runtime.mutableStateOf
@@ -11,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -47,7 +50,8 @@ internal fun PacketFeedScreen(vm: RadioViewModel, openSavedAnalytics: Boolean) {
     var analytics by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = analytics) { analytics = false }
     Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !analytics, onClick = { analytics = false }, label = { Text("Packet feed") })
             FilterChip(selected = analytics, onClick = { analytics = true }, label = { Text("Analytics") })
         }
@@ -73,100 +77,107 @@ private fun PacketFeedContent(vm: RadioViewModel) {
     val advertPackets = packets.filter { it.type == 0x04 }
     val locatedAdverts = advertPackets.filter { diagnosticLocationAvailable(it.hasLocation, it.latitude, it.longitude) }
 
-    Column(
+    // The feed header, export action and packets share a bounded scroll
+    // container. Tall headers must not leave the list with zero height.
+    LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(7.dp),
+        contentPadding = PaddingValues(bottom = 8.dp)
     ) {
-        Text("RADIO PACKET FEED", color = FeedTeal, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-        Text(
-            "${packets.size} recent packets heard by this radio · local receive log",
-            color = FeedMuted,
-            fontSize = 11.sp
-        )
-        Text(
-            "Adverts: ${advertPackets.size} · with coordinates: ${locatedAdverts.size}",
-            color = if (locatedAdverts.isEmpty() && advertPackets.isNotEmpty()) Color(0xFFFFC078) else FeedMuted,
-            fontSize = 11.sp
-        )
-        Button(
-            onClick = {
-                try {
-                    val export = buildPacketFeedDebugExport(
-                        snapshot = snapshot,
-                        transport = transport,
-                        parseError = parseError,
-                        protocolEvents = protocolEvents,
-                        pumpStatus = pumpStatus,
-                        historyStatus = historyStatus,
-                        ble = ble
-                    )
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/json"
-                        putExtra(Intent.EXTRA_SUBJECT, "MESHTop radio debug export")
-                        putExtra(Intent.EXTRA_TEXT, export)
-                    }
-                    context.startActivity(Intent.createChooser(intent, "Export MESHTop debug data"))
-                } catch (_: Exception) {
-                    Toast.makeText(context, "Could not export debug data", Toast.LENGTH_SHORT).show()
-                }
-            },
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF34434A), contentColor = Color.White)
-        ) {
-            Text("EXPORT DEBUG DATA", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        }
-        Text("Debug exports include radio and node identifiers and reported coordinates. Share only with intended recipients.",
-            color = FeedMuted, fontSize = 10.sp)
-        if (packets.isEmpty()) {
-            Surface(color = FeedPanel, shape = RoundedCornerShape(10.dp)) {
+        item(key = "feed-header") {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("RADIO PACKET FEED", color = FeedTeal, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 Text(
-                    "No packet events have been reported by the connected radio yet. Entries appear when the companion reports received radio traffic.",
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(16.dp)
+                    "${packets.size} recent packets heard by this radio · local receive log",
+                    color = FeedMuted,
+                    fontSize = 11.sp
                 )
+                Text(
+                    "Adverts: ${advertPackets.size} · with coordinates: ${locatedAdverts.size}",
+                    color = if (locatedAdverts.isEmpty() && advertPackets.isNotEmpty()) Color(0xFFFFC078) else FeedMuted,
+                    fontSize = 11.sp
+                )
+                Button(
+                    onClick = {
+                        try {
+                            val export = buildPacketFeedDebugExport(
+                                snapshot = snapshot,
+                                transport = transport,
+                                parseError = parseError,
+                                protocolEvents = protocolEvents,
+                                pumpStatus = pumpStatus,
+                                historyStatus = historyStatus,
+                                ble = ble
+                            )
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/json"
+                                putExtra(Intent.EXTRA_SUBJECT, "MESHTop radio debug export")
+                                putExtra(Intent.EXTRA_TEXT, export)
+                            }
+                            context.startActivity(Intent.createChooser(intent, "Export MESHTop debug data"))
+                        } catch (_: Exception) {
+                            Toast.makeText(context, "Could not export debug data", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF34434A), contentColor = Color.White)
+                ) {
+                    Text("EXPORT DEBUG DATA", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+                Text("Debug exports include radio and node identifiers and reported coordinates. Share only with intended recipients.",
+                    color = FeedMuted, fontSize = 10.sp)
+            }
+        }
+        if (packets.isEmpty()) {
+            item(key = "empty-feed") {
+                Surface(color = FeedPanel, shape = RoundedCornerShape(10.dp)) {
+                    Text(
+                        "No packet events have been reported by the connected radio yet. Entries appear when the companion reports received radio traffic.",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(16.dp)
+                    )
+                }
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                items(packets, key = { "${it.radioSession}-${it.receptionSequence}" }) { packet ->
-                    val kind = when (packet.type) {
-                        0x04 -> "ADVERT"
-                        0x05 -> "CHANNEL MESSAGE"
-                        0x02 -> "DIRECT MESSAGE"
-                        0x09 -> "TRACE"
-                        else -> "PACKET TYPE ${packet.type}"
-                    }
-                    val identity = packet.name.ifBlank { packet.sender }.ifBlank { packet.key.take(10) }
-                    val hasLocation = diagnosticLocationAvailable(packet.hasLocation, packet.latitude, packet.longitude)
-                    val hopText = if (packet.hops.isEmpty()) "direct / none reported" else packet.hops.joinToString(" → ")
-                    val timeText = DateFormat.getTimeInstance().format(Date(packet.receivedAt))
-                    Surface(color = FeedPanel, shape = RoundedCornerShape(9.dp)) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(kind, color = FeedTeal, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(if (packet.flood) "FLOOD" else "DIRECT ROUTE", color = FeedMuted, fontSize = 9.sp)
-                            }
-                            if (identity.isNotBlank()) Text(identity, color = Color.White, fontSize = 12.sp)
-                            if (packet.type == 0x04) {
-                                Text(
-                                    if (hasLocation) "Location: ${"%.6f".format(packet.latitude)}, ${"%.6f".format(packet.longitude)}"
-                                    else "Location: not present in decoded advert",
-                                    color = if (hasLocation) FeedTeal else Color(0xFFFFC078),
-                                    fontSize = 10.sp
-                                )
-                                Text("Role: ${packet.role} · Key: ${packet.key.take(12)}", color = FeedMuted, fontSize = 9.sp)
-                            }
-                            if (packet.channel.isNotBlank()) Text("#${packet.channel}", color = FeedMuted, fontSize = 10.sp)
-                            Text("Hops: $hopText", color = FeedMuted, fontSize = 10.sp)
-                            Text(
-                                "SNR ${"%.1f".format(packet.snr)} dB · RSSI ${packet.rssi} dBm · $timeText",
-                                color = FeedMuted,
-                                fontSize = 9.sp
-                            )
+            items(packets, key = { "${it.radioSession}-${it.receptionSequence}" }) { packet ->
+                val kind = when (packet.type) {
+                    0x04 -> "ADVERT"
+                    0x05 -> "CHANNEL MESSAGE"
+                    0x02 -> "DIRECT MESSAGE"
+                    0x09 -> "TRACE"
+                    else -> "PACKET TYPE ${packet.type}"
+                }
+                val identity = packet.name.ifBlank { packet.sender }.ifBlank { packet.key.take(10) }
+                val hasLocation = diagnosticLocationAvailable(packet.hasLocation, packet.latitude, packet.longitude)
+                val hopText = if (packet.hops.isEmpty()) "direct / none reported" else packet.hops.joinToString(" → ")
+                val timeText = DateFormat.getTimeInstance().format(Date(packet.receivedAt))
+                Surface(color = FeedPanel, shape = RoundedCornerShape(9.dp)) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(kind, modifier = Modifier.weight(1f), color = FeedTeal, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            Text(if (packet.flood) "FLOOD" else "DIRECT ROUTE", color = FeedMuted, fontSize = 9.sp)
                         }
+                        if (identity.isNotBlank()) Text(identity, color = Color.White, fontSize = 12.sp)
+                        if (packet.type == 0x04) {
+                            Text(
+                                if (hasLocation) "Location: ${"%.6f".format(packet.latitude)}, ${"%.6f".format(packet.longitude)}"
+                                else "Location: not present in decoded advert",
+                                color = if (hasLocation) FeedTeal else Color(0xFFFFC078),
+                                fontSize = 10.sp
+                            )
+                            Text("Role: ${packet.role} · Key: ${packet.key.take(12)}", color = FeedMuted, fontSize = 9.sp)
+                        }
+                        if (packet.channel.isNotBlank()) Text("#${packet.channel}", color = FeedMuted, fontSize = 10.sp)
+                        Text("Hops: $hopText", color = FeedMuted, fontSize = 10.sp)
+                        Text(
+                            "SNR ${"%.1f".format(packet.snr)} dB · RSSI ${packet.rssi} dBm · $timeText",
+                            color = FeedMuted,
+                            fontSize = 9.sp
+                        )
                     }
                 }
             }

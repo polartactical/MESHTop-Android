@@ -68,6 +68,8 @@
 
 - PR #44 (0.4.1-44): ordered archive IO queues survive ordinary ViewModel teardown, prioritize background chat flush, reconcile final dirty revisions without cross-radio history merging, drain traffic commands, protect newer cached observations from delayed removals. No schema changes; normal shutdown is best-effort and hardware validation remains pending.
 
+- PR #45 (0.4.1-45): responsive navigation, compact settings access, bounded feed and analytics scrolling, keyboard-constrained composer, adaptive map overlay and accessibility labels. Added pure layout-policy test sources; local compile, device and TalkBack acceptance pending.
+
 ## First stable release — 0.5.0 target
 
 Feature freeze. Prioritize reliable existing functions rather than introducing new functionality. PR numbers are indicative and may move when regressions are found.

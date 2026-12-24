@@ -100,15 +100,19 @@ private fun RadioConfigurationForm(snapshot: RadioSnapshot, vm: RadioViewModel, 
     }
 
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back to MESH") }
-            Text("Radio settings", style = MaterialTheme.typography.titleLarge)
-        }
         LazyColumn(
             modifier = Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Let the editor header scroll away while typing in a
+            // short landscape window; system Back remains available.
+            item(key = "radio-settings-heading") {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back to MESH") }
+                    Text("Radio settings", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                }
+            }
             item(key = "connection") {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(if (connected) snapshot.selfName.ifBlank { snapshot.deviceName } else "No verified connected radio",

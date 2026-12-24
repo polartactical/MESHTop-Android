@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -41,9 +40,11 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -87,7 +88,11 @@ internal fun MapSideMenu(
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
         // Reserve only overlay placement space: the underlying map keeps
         // the full viewport, including behind this panel and the edge rail.
-        val panelWidth = minOf(300.dp, (maxWidth - MapMenuReservedWidth - Edge).coerceAtLeast(1.dp))
+        // In a narrow split-screen window the overlay temporarily covers the
+        // rail instead of compressing filter controls into an unusable strip.
+        val panelCoversRail = maxWidth < 280.dp
+        val panelEnd = if (panelCoversRail) Edge else MapMenuReservedWidth
+        val panelWidth = minOf(300.dp, (maxWidth - panelEnd - Edge).coerceAtLeast(1.dp))
         val availableHeight = (maxHeight - Edge - BottomClearance).coerceAtLeast(1.dp)
 
         if (expanded) {
@@ -104,7 +109,7 @@ internal fun MapSideMenu(
         AnimatedVisibility(
             visible = expanded,
             modifier = Modifier.align(Alignment.TopEnd)
-                .padding(top = Edge, end = MapMenuReservedWidth, bottom = BottomClearance),
+                .padding(top = Edge, end = panelEnd, bottom = BottomClearance),
             enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
             exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut()
         ) {
@@ -144,7 +149,7 @@ internal fun MapSideMenu(
         }
 
         // Always last so the rail stays above an open or animating panel.
-        Column(
+        if (!expanded || !panelCoversRail) Column(
             Modifier.align(Alignment.TopEnd)
                 .padding(top = Edge, end = Edge, bottom = BottomClearance)
                 .width(RailWidth).heightIn(max = availableHeight)
@@ -159,15 +164,19 @@ internal fun MapSideMenu(
                     contentColor = if (isSelected) MenuAccent else MenuText,
                     shape = RoundedCornerShape(10.dp),
                     shadowElevation = 2.dp,
-                    modifier = Modifier.fillMaxWidth().height(54.dp).semantics { selected = isSelected }
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).semantics {
+                        selected = isSelected
+                        contentDescription = item.title
+                    }
                 ) {
                     Column(
-                        Modifier.fillMaxSize(),
+                        Modifier.fillMaxWidth().padding(vertical = 5.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
                         Icon(item.icon(), contentDescription = null, modifier = Modifier.size(21.dp))
-                        Text(item.shortTitle, fontSize = 10.sp, fontWeight = FontWeight.Medium)
+                        Text(item.shortTitle, fontSize = 10.sp, fontWeight = FontWeight.Medium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
