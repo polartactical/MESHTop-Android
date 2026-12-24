@@ -43,7 +43,7 @@ Using the Android SDK Build Tools 35.0.0 apksigner on Windows (adjust the SDK pa
 & "$env:LOCALAPPDATA\Android\Sdk\build-tools\35.0.0\apksigner.bat" verify --print-certs ".\app\build\outputs\apk\release\app-release.apk"
 ```
 
-The command must report a valid signature. Compare the certificate SHA-256 digest with the signed PR #49 APK to confirm that the same release key was used. Verify version 0.5.0-RC1, versionCode 45 and the version in About. Test an in-place update without uninstalling or clearing app data.
+The command must report a valid signature. Compare the certificate SHA-256 digest with the signed PR #49 APK to confirm that the same release key was used. Verify version 0.5.0-RC2, versionCode 46 and the version in About. Test an in-place update without uninstalling or clearing app data.
 
 Keep automatic GitHub building disabled as before (manual workflow only); this local signing configuration is not intended for repository-hosted signing or uploading secrets.
 
