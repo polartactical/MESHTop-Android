@@ -1,3 +1,5 @@
+#Use Meshalla repo instead !!
+
 # MeshHalla (Android)
 
 Native Android companion client for MeshCore Companion Radio, formerly MESHTop Android and based on the user-supplied MESHTop upstream source snapshot. Current release candidate: **0.5.0-RC2** (PR #51, versionCode 46). [Release notes](docs/RELEASE_NOTES.md) · [Local release signing](docs/RELEASE_SIGNING.md).
