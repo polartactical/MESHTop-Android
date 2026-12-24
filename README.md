@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-43 (Bluetooth lifecycle stabilization).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-44 (data persistence stabilization).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -208,6 +208,16 @@ Owner acceptance checks (not run):
 3. With each radio, send and receive direct/channel messages and direct/flood adverts. Power off the connected radio during ordinary idle listening and, if practical, during a disposable test message. Check the error, read-only history and manual reconnect; an uncertain message must not resend by itself.
 4. Leave the app connected while rotating and briefly backgrounding/foregrounding and locking/unlocking the phone. Check real receive behavior and battery use; Android may suspend or terminate the connection and no always-on guarantee is claimed.
 5. Verify Radio settings, map, feed, favorites and previous chat drafts still work. No build, automated tests or hardware validation performed by the contributor; pure unit test source covers generation fencing and pump/handshake policy.
+
+## Local data durability (0.4.1-44)
+
+- Chat history and traffic archive writes use separate process-local FIFO IO workers, not cancellable activity/ViewModel jobs. Accepted writes drain in order during normal ViewModel teardown. On backgrounding, dirty chat revisions are prioritized; teardown reconciles the latest dirty full-key archive before closing the helper.
+- History that has not finished loading is merged only after a successful full-key database read; read errors never authorize replacement. Previously read messages, cleared-message suppression and drafts survive replay. Runtime send/retry identifiers are never restored.
+- Saved traffic append, retention and clear operations execute in order; queue overflow and storage failures are still reported. Retention remains enforced on startup and while the app is active.
+- Confirmed delayed contact removal only deletes cached observations and signal samples at or before its cutoff; a newer advert is not removed. Clearing a location cache does not remove live contacts or prevent future observations.
+- No SQLite schema, application ID, map pack, or radio protocol changes. These are best-effort normal lifecycle improvements, not a promise that pending writes survive Android process termination, force-stop, power loss or storage failure.
+
+Owner regression: upgrade without clearing app data; create and read messages and drafts; background/reopen, dismiss/relaunch, and switch between radios; clear a conversation and verify replay does not restore cleared rows; verify traffic retention/clear and cached node removal/re-advert; check favorites and offline maps. Run `ArchiveIoQueueTest` and `ConversationHistoryMergeTest` locally. No build or test run was performed for this PR.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

@@ -5,13 +5,13 @@ import android.content.Context
 import java.security.SecureRandom
 import android.bluetooth.BluetoothManager
 import android.os.SystemClock
+import android.util.Log
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -238,7 +238,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     // Keep cached transcripts separate from UI snapshots. SQLite work never
     // runs under nativeLock or on the 40 ms polling loop.
-    private val historyCommands = Channel<HistoryCommand>(32)
+    private val historyQueue = ArchiveIoQueue(ArchiveExecutors.history, 32) { error ->
+        Log.w("MESHTopHistory", "History worker failed: ${error.javaClass.simpleName}")
+        _historyStatus.value = "History worker failed: ${error.javaClass.simpleName}"
+    }
+    private var historyFlushRequested = false
     private val historySlots = linkedMapOf<String, HistorySlot>()
     private val historyRunId = UUID.randomUUID().toString()
     private var visibleHistoryKey: String? = null
@@ -295,84 +299,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     init {
-        // Serialized, bounded history work. Failures cannot stop radio processing.
-        historyCommands.trySend(HistoryCommand.LoadLast)
-        viewModelScope.launch(Dispatchers.IO) {
-            for (command in historyCommands) {
-                when (command) {
-                    HistoryCommand.LoadLast -> {
-                        val result = runCatching { synchronized(historyStore) { historyStore.loadLast() } }
-                        synchronized(nativeLock) {
-                            if (!nativeClosed) {
-                                loadingLastHistory = false
-                                result.onSuccess { saved ->
-                                    if (saved != null && !historyTransition && visibleHistoryKey == null &&
-                                        verifiedHistoryKey == null && !linkReady) {
-                                        val slot = HistorySlot(saved).apply {
-                                            loaded = true
-                                            lastSaved = persistentArchive(saved)
-                                            savedRevision = revision
-                                        }
-                                        historySlots[saved.radioKey] = slot
-                                        visibleHistoryKey = saved.radioKey
-                                        previousHistoryKey = saved.radioKey
-                                    }
-                                }.onFailure { lastHistoryError = "History load failed: ${it.javaClass.simpleName}" }
-                                publishSnapshotLocked(readLiveSnapshotLocked())
-                            }
-                        }
-                    }
-                    is HistoryCommand.Load -> {
-                        val result = runCatching { synchronized(historyStore) { historyStore.load(command.key) } }
-                        synchronized(nativeLock) {
-                            val slot = historySlots[command.key]
-                            if (!nativeClosed && slot != null) {
-                                slot.loaded = true
-                                slot.loadQueued = false
-                                result.onSuccess { saved ->
-                                    val pending = slot.archive
-                                    slot.lastSaved = persistentArchive(saved)
-                                    slot.update(saved.copy(radioName = pending.radioName.ifBlank { saved.radioName },
-                                        conversations = mergeConversationHistory(saved.conversations, pending.conversations)))
-                                    if (persistentArchive(slot.archive) == slot.lastSaved) slot.savedRevision = slot.revision
-                                }.onFailure {
-                                    // Do not overwrite a database we could not read.
-                                    slot.loadError = "History load failed: ${it.javaClass.simpleName}; session only"
-                                }
-                                publishSnapshotLocked(readLiveSnapshotLocked())
-                            }
-                        }
-                    }
-                    is HistoryCommand.Select -> {
-                        val result = runCatching { synchronized(historyStore) { historyStore.selectRadio(command.key) } }
-                        synchronized(nativeLock) {
-                            if (!nativeClosed && result.isFailure)
-                                lastHistoryError = "Could not save last radio selection"
-                        }
-                    }
-                    is HistoryCommand.Save -> {
-                        val result = runCatching { synchronized(historyStore) {
-                            historyStore.save(command.archive, command.previous)
-                        } }
-                        synchronized(nativeLock) {
-                            val slot = historySlots[command.archive.radioKey]
-                            if (!nativeClosed && slot != null) {
-                                slot.saveQueued = false
-                                result.onSuccess {
-                                    slot.lastSaved = command.archive
-                                    slot.savedRevision = command.revision
-                                    slot.writeError = null
-                                }.onFailure {
-                                    slot.writeError = "History save failed: ${it.javaClass.simpleName}"
-                                    slot.nextSaveAt = SystemClock.elapsedRealtime() + 2_000
-                                }
-                                publishSnapshotLocked(readLiveSnapshotLocked())
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        // The serial IO queue owns accepted saves even if viewModelScope is cancelled.
+        enqueueHistory(HistoryCommand.LoadLast)
         startProtocolPump()
 
         viewModelScope.launch {
@@ -435,6 +363,91 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
+        }
+    }
+
+    private fun enqueueHistory(command: HistoryCommand): Boolean =
+        historyQueue.offer { processHistoryCommand(command) }
+
+    private fun processHistoryCommand(command: HistoryCommand) {
+        when (command) {
+            HistoryCommand.LoadLast -> {
+                val result = runCatching { historyStore.loadLast() }
+                synchronized(nativeLock) {
+                    if (!nativeClosed) {
+                        loadingLastHistory = false
+                        result.onSuccess { saved ->
+                            if (saved != null && !historyTransition && visibleHistoryKey == null &&
+                                verifiedHistoryKey == null && !linkReady) {
+                                val slot = HistorySlot(saved).apply {
+                                    loaded = true
+                                    lastSaved = persistentArchive(saved)
+                                    savedRevision = revision
+                                }
+                                historySlots[saved.radioKey] = slot
+                                visibleHistoryKey = saved.radioKey
+                                previousHistoryKey = saved.radioKey
+                            }
+                        }.onFailure { lastHistoryError = "History load failed: ${it.javaClass.simpleName}" }
+                        publishSnapshotLocked(readLiveSnapshotLocked())
+                    }
+                }
+            }
+            is HistoryCommand.Load -> {
+                val result = runCatching { historyStore.load(command.key) }
+                synchronized(nativeLock) {
+                    val slot = historySlots[command.key]
+                    if (!nativeClosed && slot != null) {
+                        slot.loaded = true
+                        slot.loadQueued = false
+                        result.onSuccess { saved ->
+                            val pending = slot.archive
+                            slot.lastSaved = persistentArchive(saved)
+                            slot.update(saved.copy(radioName = pending.radioName.ifBlank { saved.radioName },
+                                conversations = mergeConversationHistory(saved.conversations, pending.conversations)))
+                            if (persistentArchive(slot.archive) == slot.lastSaved) slot.savedRevision = slot.revision
+                        }.onFailure {
+                            // Do not overwrite a database we could not read.
+                            slot.loadError = "History load failed: ${it.javaClass.simpleName}; session only"
+                        }
+                        publishSnapshotLocked(readLiveSnapshotLocked())
+                    }
+                }
+            }
+            is HistoryCommand.Select -> {
+                val result = runCatching { historyStore.selectRadio(command.key) }
+                synchronized(nativeLock) {
+                    if (!nativeClosed && result.isFailure)
+                        lastHistoryError = "Could not save last radio selection"
+                }
+            }
+            is HistoryCommand.Save -> {
+                val result = runCatching { historyStore.save(command.archive, command.previous) }
+                synchronized(nativeLock) {
+                    val slot = historySlots[command.archive.radioKey]
+                    if (!nativeClosed && slot != null) {
+                        slot.saveQueued = false
+                        result.onSuccess {
+                            slot.lastSaved = command.archive
+                            slot.savedRevision = command.revision
+                            slot.writeError = null
+                        }.onFailure {
+                            slot.writeError = "History save failed: ${it.javaClass.simpleName}"
+                            slot.nextSaveAt = SystemClock.elapsedRealtime() + 2_000
+                        }
+                        publishSnapshotLocked(readLiveSnapshotLocked())
+                    }
+                }
+            }
+        }
+    }
+
+    /** Best-effort priority flush before Android backgrounds the activity.
+     * The next in-flight revision completion also requests the latest dirty state. */
+    fun flushLocalData() = synchronized(nativeLock) {
+        if (!nativeClosed) {
+            historyFlushRequested = true
+            scheduleHistoryLocked()
         }
     }
 
@@ -727,6 +740,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             slot.archive.conversations.none { it.historyId == historyId }) return@synchronized false
         updateArchiveConversation(slot, historyId, ::clearLocalConversation)
         slot.nextSaveAt = 0L
+        historyFlushRequested = true
         publishSnapshotLocked(readLiveSnapshotLocked())
         true
     }
@@ -829,22 +843,26 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     // never waits on SQLite. Save one immutable revision at a time per radio.
     private fun scheduleHistoryLocked() {
         pendingRecentKey?.let { key ->
-            if (historyCommands.trySend(HistoryCommand.Select(key)).isSuccess) pendingRecentKey = null
+            if (enqueueHistory(HistoryCommand.Select(key))) pendingRecentKey = null
         }
         val now = SystemClock.elapsedRealtime()
         for ((key, slot) in historySlots) {
             if (!slot.loaded && !slot.loadQueued) {
-                slot.loadQueued = historyCommands.trySend(HistoryCommand.Load(key)).isSuccess
+                slot.loadQueued = enqueueHistory(HistoryCommand.Load(key))
             } else if (slot.loaded && slot.loadError == null && !slot.saveQueued &&
-                slot.revision != slot.savedRevision && now >= slot.nextSaveAt) {
+                slot.revision != slot.savedRevision &&
+                (now >= slot.nextSaveAt || (historyFlushRequested && slot.writeError == null))) {
                 val data = persistentArchive(slot.archive)
                 if (data == slot.lastSaved) slot.savedRevision = slot.revision
-                else if (historyCommands.trySend(HistoryCommand.Save(data, slot.lastSaved, slot.revision)).isSuccess) {
+                else if (enqueueHistory(HistoryCommand.Save(data, slot.lastSaved, slot.revision))) {
                     slot.saveQueued = true
                     slot.nextSaveAt = now + 500L
                 }
             }
         }
+        if (pendingRecentKey == null && historySlots.values.none {
+                !it.loaded || (it.loadError == null && (it.saveQueued || it.revision != it.savedRevision))
+            }) historyFlushRequested = false
         // Evict inactive, fully committed in-memory profiles only. Disk history
         // remains available when their public key is next verified.
         while (historySlots.size > 4) {
@@ -1087,18 +1105,50 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         scanner.stop()
-        ble.disconnect()
         pumpJob?.cancel()
-        synchronized(nativeLock) {
-            if (!nativeClosed) {
+        val shutdown = synchronized(nativeLock) {
+            if (nativeClosed) null else {
+                // Capture last received frames and pending message status before
+                // the native companion clears its buffers during disconnect.
+                runCatching { publishSnapshotLocked(readLiveSnapshotLocked()) }
+                    .onFailure { Log.w("MESHTopHistory", "Final live snapshot unavailable: ${it.javaClass.simpleName}") }
+                runCatching { finishDisconnectedLocked() }
+                    .onFailure { Log.w("MESHTopHistory", "Final disconnect snapshot unavailable: ${it.javaClass.simpleName}") }
                 nativeClosed = true
-                NativeMeshCore.nativeDisconnected(nativeHandle)
-                NativeMeshCore.nativeDestroy(nativeHandle)
+                val entries = historySlots.values.mapNotNull { slot ->
+                    if (slot.loadError != null ||
+                        (slot.loaded && !slot.saveQueued && slot.revision == slot.savedRevision)) null
+                    else HistoryShutdownEntry(persistentArchive(slot.archive), slot.loaded)
+                }
+                runCatching { NativeMeshCore.nativeDestroy(nativeHandle) }
+                    .onFailure { Log.w("MESHTopHistory", "Native cleanup failed: ${it.javaClass.simpleName}") }
+                HistoryShutdown(entries, previousHistoryKey)
             }
         }
-        historyCommands.close()
+        ble.disconnect()
+        // Accepted saves drain first. The finalizer is not part of viewModelScope
+        // and cannot access JNI. It writes the latest immutable dirty revisions,
+        // then closes the helper on the same process FIFO worker.
+        historyQueue.close {
+            try {
+                shutdown?.entries?.forEach { entry ->
+                    runCatching {
+                        val archive = if (entry.loaded) entry.archive else
+                            mergeShutdownArchive(historyStore.load(entry.archive.radioKey), entry.archive)
+                        // A queued older revision may have committed without a
+                        // callback after onCleared. Reconcile the whole snapshot.
+                        historyStore.save(archive, previous = null)
+                    }.onFailure { Log.w("MESHTopHistory", "Final history flush failed: ${it.javaClass.simpleName}") }
+                }
+                shutdown?.recentKey?.let { key ->
+                    runCatching { historyStore.selectRadio(key) }
+                        .onFailure { Log.w("MESHTopHistory", "Final radio selection save failed: ${it.javaClass.simpleName}") }
+                }
+            } finally {
+                historyStore.closeStore()
+            }
+        }
         trafficArchive.close()
-        synchronized(historyStore) { historyStore.closeStore() }
         super.onCleared()
     }
 }

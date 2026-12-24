@@ -236,10 +236,12 @@ internal class NodeArchiveStore(context: Context) {
                     if (db.insertWithOnConflict("forgotten_nodes", null, values,
                             SQLiteDatabase.CONFLICT_REPLACE) == -1L
                     ) throw SQLiteException("Could not store removal cutoff")
-                    db.delete("located_nodes", "public_key = ?", arrayOf(key))
+                    // A delayed confirmed removal must suppress only observations
+                    // at/before its cutoff, not a newer location already committed.
+                    db.delete("located_nodes", "public_key = ? AND location_at <= ?", arrayOf(key, at.toString()))
                     db.delete("node_signal_samples", "public_key = ? AND received_at <= ?",
                         arrayOf(key, at.toString()))
-                    byKey.remove(key)
+                    if (byKey[key]?.let { it.locationAt <= at } == true) byKey.remove(key)
                     cutoffs[key] = at
                 }
             }

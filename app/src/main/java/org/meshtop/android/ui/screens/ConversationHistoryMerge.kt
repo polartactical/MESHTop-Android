@@ -154,3 +154,16 @@ internal fun currentChatTitle(conversation: RadioConversation, live: RadioSnapsh
     val contact = live.contacts.singleOrNull { it.key.startsWith(prefix, ignoreCase = true) } ?: return null
     return contact.name.takeIf { watchKey(contact.key) == peer && contact.type == 1 }
 }
+
+/** A profile may still be loading at teardown. Merge only with the full-key
+ * archive loaded successfully on the finalizer; never overwrite unread data. */
+internal data class HistoryShutdownEntry(val archive: RadioChatArchive, val loaded: Boolean)
+internal data class HistoryShutdown(val entries: List<HistoryShutdownEntry>, val recentKey: String?)
+
+internal fun mergeShutdownArchive(saved: RadioChatArchive, pending: RadioChatArchive): RadioChatArchive {
+    require(saved.radioKey == pending.radioKey)
+    return persistentArchive(saved.copy(
+        radioName = pending.radioName.ifBlank { saved.radioName },
+        conversations = mergeConversationHistory(saved.conversations, pending.conversations)
+    ))
+}
