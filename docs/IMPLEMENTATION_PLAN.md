@@ -76,6 +76,10 @@
 
 - PR #48 (0.4.1-48): MeshHalla display branding, original MH mesh monogram launcher resources (adaptive and themed), About screen and bundled offline upstream attribution/license files. Keep application ID, local storage and diagnostic schema unchanged. Local installation/upgrade and launcher checks pending. Owner reported PR #47 looking good; actual frequency switching remains untested.
 
+- PR #49 (0.4.1-49): About refinements, privacy and direct-dependency notices, signing checklist and manual-only CI. Merged; owner confirmed debug and signed release APKs worked.
+
+- PR #50 (0.5.0-RC1, versionCode 45): first feature-frozen release candidate; optional local release signing and release notes. Owner regression and signed upgrade acceptance pending. Create the separate clean MeshHalla repository only after the candidate is merged and tested.
+
 ## First stable release — 0.5.0 target
 
 Feature freeze. Prioritize reliable existing functions rather than introducing new functionality. PR numbers are indicative and may move when regressions are found.
@@ -108,7 +112,7 @@ See [PR #42 stability audit](RELEASE_STABILITY_AUDIT.md) for reviewed risks and 
 
 ## Release outputs
 - Debug APK: `app/build/outputs/apk/debug/app-debug.apk`
-- Release APK: `app/build/outputs/apk/release/app-release.apk`
+- Release APK: `app/build/outputs/apk/release/app-release.apk` with optional local signing, or `app-release-unsigned.apk` without it.
 - Release AAB: `app/build/outputs/bundle/release/app-release.aab`
 
 Release signing remains under the owner's control. Do not commit signing keys or passwords.

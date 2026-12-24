@@ -1,6 +1,6 @@
 # MeshHalla (Android)
 
-Native Android companion client for MeshCore Companion Radio, formerly MESHTop Android and based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-49 (About refinement and release readiness).
+Native Android companion client for MeshCore Companion Radio, formerly MESHTop Android and based on the user-supplied MESHTop upstream source snapshot. Current release candidate: **0.5.0-RC1** (PR #50, versionCode 45). [Release notes](docs/RELEASE_NOTES.md) · [Local release signing](docs/RELEASE_SIGNING.md).
 
 ## Branding and upgrade compatibility (0.4.1-48)
 
@@ -8,7 +8,7 @@ MeshHalla adopts an original MH mesh-network launcher mark with dark background,
 
 The repository, package/namespace and application ID (`org.meshtop.android`, debug suffix `.debug`), local database and preference names, map pack storage, protocol implementation and debug export format identifier `MESHTop-debug-export` are unchanged. Display names and suggested traffic CSV filenames use MeshHalla. Existing installations can update in place when signed with the same key; no data migration or uninstall is required. Original MESHTop upstream and Map Pack Creator remain separate.
 
-Owner acceptance: compile locally, upgrade using the existing signing key, verify launcher name/icon in portrait/landscape, adaptive and themed icon if supported; open About, each offline notice and return using Back; inspect version, project links, map/messages/history, favorites, settings, and offline packs. The owner reported PR #47 looking good but did not test switching to another RF frequency. Actual frequency switching and read-back remain unverified. No build/test was performed for PR #48.
+Owner acceptance: compile locally, upgrade using the existing signing key, verify launcher name/icon in portrait/landscape, adaptive and themed icon if supported; open About, each offline notice and return using Back; inspect version, project links, map/messages/history, favorites, settings, and offline packs. The owner reported PR #47 looking good but did not test switching to another RF frequency. Actual frequency switching and read-back remain unverified. PR #48 and #49 were owner-tested; the owner confirmed that the PR #49 debug APK and signed release APK worked. PR #50 remains pending local acceptance.
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -28,7 +28,7 @@ Open this directory in Android Studio, allow Gradle sync, and install the reques
 
 On Windows use `gradlew.bat` instead of `./gradlew`. The wrapper JAR and properties are included.
 
-The release build must be signed by the project owner before distribution. Keep signing keys and credentials outside Git. PRs are source-only; builds and device acceptance belong to the owner. See the [release checklist](docs/RELEASE_CHECKLIST.md).
+The release build must be signed by the project owner before distribution. PR #50 adds optional release signing from four MeshHalla-specific properties in the user's local Gradle home (see [setup](docs/RELEASE_SIGNING.md)). Without those properties, assembleRelease still produces an unsigned APK; incomplete or invalid signing settings fail rather than producing an unexpectedly unsigned build. Keep signing keys and credentials outside Git. PRs are source-only; builds and device acceptance belong to the owner. See the [release checklist](docs/RELEASE_CHECKLIST.md).
 
 ## MeshCore radio
 The app targets MeshCore Companion Radio BLE firmware using the Nordic UART service. The UUIDs and protocol implementation are imported from the upstream project. The Android BLE layer transports complete notification/write frames to the upstream C++ `st::Companion` implementation through JNI.
