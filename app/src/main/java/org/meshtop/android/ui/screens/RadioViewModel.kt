@@ -635,7 +635,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (nativeClosed || !linkReady) return@synchronized false
         val live = readLiveSnapshotLocked()
         if (!request.validFor(live) || !sameRadioConfigTarget(expected, live)) return@synchronized false
-        val queued = NativeMeshCore.nativeConfigure(nativeHandle, request.operation.wireCode, request.text, request.first, request.second)
+        val queued = NativeMeshCore.nativeConfigure(nativeHandle, request.operation.wireCode, request.text,
+            request.first, request.second, request.third, request.fourth)
         publishSnapshotLocked(readLiveSnapshotLocked())
         queued
     }
@@ -1082,6 +1083,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     codingRate = cfg.optInt("codingRate"),
                     txPower = cfg.optInt("txPower"),
                     maxTxPower = cfg.optInt("maxTxPower"),
+                    clientRepeatMode = cfg.optInt("clientRepeatMode", -1),
+                    multiAcks = cfg.optInt("multiAcks", -1),
                     locationPolicy = cfg.optInt("locationPolicy", -1),
                     manualAdd = cfg.optInt("manualAdd", -1),
                     pathHashMode = cfg.optInt("pathHashMode", -1),

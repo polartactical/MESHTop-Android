@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-46 (responsive layout compile fix).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-47 (RF configuration and radio settings).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -232,6 +232,17 @@ Local acceptance: compile and upgrade without clearing data; try portrait, lands
 ## Responsive layout compile fix (0.4.1-46)
 
 Capture the measured conversation height in `BoxWithConstraints` before entering the nested composer `Column`. This resolves the PR #45 Kotlin implicit-receiver compile error without changing the layout policy or message behavior. Local rebuild and device acceptance pending.
+
+## Editable radio RF settings (0.4.1-47)
+
+- MESH → Radio settings → RF configuration starts locked. Edit RF requires a loss-of-signal warning and affirmative confirmation. Frequency (MHz), bandwidth (kHz), spreading factor and coding rate can then be edited or populated by an offline reference preset. Preset selection itself never sends a radio command.
+- Save RF parameters shows the current and proposed settings, then writes one tracked command. TX power has its own input, reported hardware limit, independent Save and confirmation. After a queued save the RF editor locks again. The status reports radio acceptance/rejection; reconnect to verify persistence. No automatic advert, reconnect, transmission retry, or region-based selection.
+- The four reference presets are a deliberately limited offline list, not a live copy of the [MeshCore preset API](https://github.com/meshcore-dev/MeshCore/blob/main/docs/radio_presets.md). EU/UK values come from [MeshCore discussion #1650](https://github.com/meshcore-dev/MeshCore/discussions/1650); EU 433 is a reference from the [meshcore-open catalog](https://github.com/zjs81/meshcore-open/blob/main/lib/models/radio_settings.dart). Custom values remain available. Presets do not include power or enable client repeat.
+- The [companion firmware](https://github.com/meshcore-dev/MeshCore/blob/main/examples/companion_radio/MyMesh.cpp) encodes RF frequency as kHz and bandwidth as Hz; v9+ has a client repeat flag. Preserve the reported flag, refuse parameter writes if it is missing, and leave power unchanged when changing other RF settings. Firmware and hardware limits are not regulatory limits. Configure only supported, locally permitted settings.
+- Additional radio behavior: extra acknowledgments (supported firmware v7+ reporting mode 0/1), with a separate Save; preserve all other raw parameters. Existing identity, location-sharing, auto-add, path hash, clock and channel settings remain.
+- RF, power and extra-ACK operations use existing full-key identity/connection checks and serialized configuration acknowledgments. No schema, hardware firmware or application ID changes. Native/Kotlin regression test sources are added, **not executed**.
+
+Owner acceptance: test cancel at both confirmations; verify fields are locked initially and on switching or reconnecting; select a preset and confirm no write until Save; record existing setup and use only compatible permitted settings; verify accepted/rejected commands, unchanged repeat mode and power after RF edits, signed power input and firmware maximum, extra ACK without changing other fields, reconnect/readback; regression-check direct/channel messaging and map. Native test `tests/native/test_radio.cpp` and Kotlin `RadioConfigurationTest` should be run locally.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

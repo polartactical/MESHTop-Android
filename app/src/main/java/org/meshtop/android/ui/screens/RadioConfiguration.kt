@@ -13,7 +13,8 @@ enum class RadioConfigOperation(val wireCode: Int, val label: String) {
     LOCATION_POLICY(3, "Advert location sharing"), CLOCK(4, "Radio clock"),
     AUTO_ADD(5, "Automatic contact adding"), PATH_HASH(6, "Path hash size"),
     JOIN_PUBLIC(7, "Join Public"), JOIN_HASHTAG(8, "Join hashtag"),
-    REMOVE_CHANNEL(9, "Remove channel"), RENAME_CHANNEL(10, "Rename private channel")
+    REMOVE_CHANNEL(9, "Remove channel"), RENAME_CHANNEL(10, "Rename private channel"),
+    RF_PARAMETERS(11, "RF parameters"), TX_POWER(12, "Transmit power"), MULTI_ACKS(13, "Extra acknowledgments")
 }
 
 data class RadioConfigSnapshot(
@@ -31,6 +32,8 @@ data class RadioConfigSnapshot(
     val codingRate: Int = 0,
     val txPower: Int = 0,
     val maxTxPower: Int = 0,
+    val clientRepeatMode: Int = -1,
+    val multiAcks: Int = -1,
     val locationPolicy: Int = -1,
     val manualAdd: Int = -1,
     val pathHashMode: Int = -1,
@@ -86,7 +89,8 @@ internal fun sameRadioConfigTarget(expected: RadioSnapshot, live: RadioSnapshot)
         expected.radioConfig.copy(available = false) == live.radioConfig.copy(available = false)
 
 internal data class RadioConfigRequest(
-    val operation: RadioConfigOperation, val text: String = "", val first: Int = 0, val second: Int = 0
+    val operation: RadioConfigOperation, val text: String = "", val first: Int = 0, val second: Int = 0,
+    val third: Int = 0, val fourth: Int = 0
 ) {
     fun validFor(snapshot: RadioSnapshot): Boolean {
         val cfg = snapshot.radioConfig
@@ -104,6 +108,10 @@ internal data class RadioConfigRequest(
                     snapshot.selfLatitude.isFinite() && snapshot.selfLongitude.isFinite() &&
                     snapshot.selfLatitude in -90.0..90.0 && snapshot.selfLongitude in -180.0..180.0))
             RadioConfigOperation.CLOCK -> true
+            RadioConfigOperation.RF_PARAMETERS -> cfg.rfParametersEditable &&
+                first in 150_000..2_500_000 && second in 7_000..500_000 && third in 5..12 && fourth in 5..8
+            RadioConfigOperation.TX_POWER -> cfg.txPowerEditable && first in -9..cfg.maxTxPower
+            RadioConfigOperation.MULTI_ACKS -> cfg.firmwareCode >= 7 && cfg.multiAcks in 0..1 && first in 0..1
             RadioConfigOperation.AUTO_ADD -> cfg.manualAdd in 0..1 && first in 0..1
             RadioConfigOperation.PATH_HASH -> cfg.pathHashMode in 0..2 && first in 1..3
             RadioConfigOperation.JOIN_PUBLIC -> channelsReady && freeSlot &&
@@ -117,3 +125,31 @@ internal data class RadioConfigRequest(
         }
     }
 }
+
+/** Bounds are wire/firmware validation, NOT regional permission or a hardware-band guarantee. */
+internal val RadioConfigSnapshot.rfParametersEditable: Boolean
+    get() = valid && firmwareCode > 0 && (firmwareCode < 9 || clientRepeatMode in 0..1)
+internal val RadioConfigSnapshot.txPowerEditable: Boolean
+    get() = valid && firmwareCode > 0 && maxTxPower in 0..127 && txPower in -9..maxTxPower
+
+/** MHz to wire kHz or kHz to wire Hz. Reject fractional wire units rather than silently rounding. */
+internal fun rfWireUnits(input: String, min: Int, max: Int): Int? {
+    val normalized = input.trim().replace(',', '.')
+    if (!normalized.matches(Regex("[0-9]{1,4}(\\.[0-9]{1,3})?"))) return null
+    val number = normalized.toDoubleOrNull() ?: return null
+    if (!number.isFinite()) return null
+    val units = (number * 1000.0).roundToInt()
+    return units.takeIf { it in min..max }
+}
+
+internal data class RfPreset(val label: String, val frequencyKHz: Int, val bandwidthHz: Int, val sf: Int, val cr: Int)
+
+/** Offline reference list from MeshCore's documented EU/UK presets (maintainer discussion #1650).
+ * EU 433 profile uses the public meshcore-open reference catalog. No TX power or client repeat setting
+ * is part of a preset. No auto-selection by location. These are not live API presets. */
+internal val rfPresets = listOf(
+    RfPreset("EU/UK Narrow", 869618, 62500, 8, 8),
+    RfPreset("EU/UK Medium Range", 869525, 250000, 10, 5),
+    RfPreset("EU/UK Long Range", 869525, 250000, 11, 5),
+    RfPreset("EU 433 MHz", 433650, 250000, 11, 5)
+)

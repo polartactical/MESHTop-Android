@@ -11,7 +11,7 @@ object NativeMeshCore {
     external fun nativeOnFrame(handle: Long, bytes: ByteArray)
     external fun nativeTick(handle: Long)
     external fun nativePollOutgoing(handle: Long): ByteArray?
-    external fun nativeConfigure(handle: Long, operation: Int, text: String, first: Int, second: Int): Boolean
+    external fun nativeConfigure(handle: Long, operation: Int, text: String, first: Int, second: Int, third: Int, fourth: Int): Boolean
     external fun nativeSendAdvert(handle: Long, flood: Boolean): Boolean
     external fun nativeSendText(handle: Long, conversationId: String, message: String): Boolean
     external fun nativeOpenDm(handle: Long, contactKey: String): String

@@ -23,6 +23,14 @@ struct FakeRadio {
   uint8_t key[SLOTS][16] = {};
   bool oldFirmware = false;  // before 1.14: no path hash mode
   uint8_t hashMode = 0;
+  bool repeatReported = true;
+  uint8_t repeatMode = 0;
+  uint8_t extraAck = 0;
+  uint32_t frequencyKHz = 869618, bandwidthHz = 62500;
+  uint8_t spreading = 8, coding = 8;
+  int8_t power = 10;
+  bool rejectNextRf = false;
+  std::vector<uint8_t> lastRf, lastPower, lastOther;
   bool dropNextOk = false;  // the radio saves the channel but its "OK" never arrives
   bool rejectNextAdvert = false;
   bool dropNextAdvertReply = false;
@@ -38,15 +46,21 @@ struct FakeRadio {
   void handle(const std::vector<uint8_t> &f) {
     switch (f[0]) {
       case 22: {  // device query
-        std::vector<uint8_t> r(oldFirmware ? 80 : 82, 0);
+        std::vector<uint8_t> r(oldFirmware || !repeatReported ? 80 : 82, 0);
         r[0] = 13, r[1] = oldFirmware ? 8 : 10, r[3] = SLOTS;
-        if (!oldFirmware) r[81] = hashMode;
+        if (!oldFirmware && repeatReported) { r[80] = repeatMode; r[81] = hashMode; }
         reply(r);
         break;
       }
       case 1: {  // app start -> self info
         std::vector<uint8_t> r(58, 0);
-        r[0] = 5;
+        r[0] = 5; r[2] = (uint8_t)power; r[3] = 22;
+        r[44] = extraAck; r[45] = 1; r[46] = 5; r[47] = 1;
+        for (int i = 0; i < 4; ++i) {
+          r[48 + i] = (uint8_t)(frequencyKHz >> (8 * i));
+          r[52 + i] = (uint8_t)(bandwidthHz >> (8 * i));
+        }
+        r[56] = spreading; r[57] = coding;
         const char *me = "DUDE-OTM";
         r.insert(r.end(), me, me + strlen(me));
         reply(r);
@@ -99,6 +113,33 @@ struct FakeRadio {
         reply(r);
         break;
       }
+      case 11: {  // RF parameters; v9+ preserves explicit repeat mode
+        lastRf = f;
+        if (rejectNextRf || f.size() != (oldFirmware ? 11U : 12U)) {
+          rejectNextRf = false;
+          reply({1, 6});
+          break;
+        }
+        frequencyKHz = bandwidthHz = 0;
+        for (int i = 0; i < 4; ++i) {
+          frequencyKHz |= (uint32_t)f[1+i] << (8*i);
+          bandwidthHz |= (uint32_t)f[5+i] << (8*i);
+        }
+        spreading = f[9]; coding = f[10];
+        if (!oldFirmware) repeatMode = f[11];
+        reply({0});
+        break;
+      }
+      case 12:
+        lastPower = f;
+        if (f.size() != 2) reply({1, 6});
+        else { power = (int8_t)f[1]; reply({0}); }
+        break;
+      case 38:
+        lastOther = f;
+        if (f.size() != 5) reply({1, 6});
+        else { extraAck = f[4]; reply({0}); }
+        break;
       case 61:  // set path hash mode
         if (oldFirmware || f.size() < 3 || f[1] != 0 || f[2] >= 3) reply({1, 6});
         else hashMode = f[2], reply({0});
@@ -190,8 +231,58 @@ static void clockRegression() {
         !c.configure(4, "", 0, 0), "clock read timeout is uncertain, requires reconnect and sends no write");
 }
 
+static void rfRegression() {
+  Companion c;
+  FakeRadio r;
+  r.c = &c;
+  r.repeatMode = 1;
+  c.nowMs = [] { return T; };
+  c.write = [&](const std::vector<uint8_t> &f) { r.toRadio.push_back(f); };
+  c.connected();
+  r.run();
+  check(c.configAvailable() && c.clientRepeatMode == 1 && c.txPower == 10, "RF capability and current power read");
+  // Synthetic wire fixture, no actual RF transmission.
+  check(c.configure(11, "", 869525, 250000, 10, 5) && c.configState == CONFIG_PENDING,
+        "RF settings use the tracked command queue");
+  check(!c.configure(12, "", 8, 0), "no power write while RF parameters pending");
+  r.run();
+  check(r.lastRf.size() == 12 && r.frequencyKHz == 869525 && r.bandwidthHz == 250000 &&
+        r.spreading == 10 && r.coding == 5 && r.repeatMode == 1 && r.power == 10 &&
+        c.configState == CONFIG_ACCEPTED && c.sf == 10 && c.cr == 5, "RF acceptance preserves repeat and TX power");
+  r.rejectNextRf = true;
+  check(c.configure(11, "", 869618, 62500, 8, 8), "manual RF change queued");
+  r.run();
+  check(c.configState == CONFIG_REJECTED && r.frequencyKHz == 869525 && c.sf == 10,
+        "RF rejection does not change last reported settings");
+  check(!c.configure(11, "", 1, 62500, 8, 8) && !c.configure(11, "", 869618, 1, 8, 8) &&
+        !c.configure(11, "", 869618, 62500, 13, 8) && !c.configure(12, "", 23, 0),
+        "invalid numeric bounds never send");
+  check(c.configure(12, "", -3, 0), "signed TX power queued");
+  r.run();
+  check(r.lastPower == std::vector<uint8_t>({12, (uint8_t)(int8_t)-3}) &&
+        c.txPower == -3 && c.configState == CONFIG_ACCEPTED, "TX power uses signed wire byte");
+  check(c.configure(13, "", 1, 0), "extra acknowledgment queued");
+  r.run();
+  check(r.lastOther == std::vector<uint8_t>({38, 1, 5, 1, 1}) && c.multiAcks == 1,
+        "extra ACK preserves manual add, telemetry and location bytes");
+  c.disconnected();
+  r.repeatReported = false;
+  c.connected();
+  r.run();
+  check(c.clientRepeatMode == -1 && !c.configure(11, "", 869618, 62500, 8, 8),
+        "newer firmware without reported repeat bit cannot change RF parameters");
+  c.disconnected();
+  r.oldFirmware = true;
+  c.connected();
+  r.run();
+  check(c.configure(11, "", 869618, 62500, 8, 8), "legacy firmware can change RF with no repeat byte");
+  r.run();
+  check(r.lastRf.size() == 11 && c.configState == CONFIG_ACCEPTED, "legacy RF frame remains compatible");
+}
+
 int main() {
   clockRegression();
+  rfRegression();
   Companion c;
   FakeRadio r;
   r.c = &c;

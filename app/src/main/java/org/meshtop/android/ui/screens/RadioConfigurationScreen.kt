@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
@@ -12,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
@@ -70,17 +72,22 @@ private fun RadioConfigurationForm(snapshot: RadioSnapshot, vm: RadioViewModel, 
     val connected = snapshot.stateName == "Connected" && cfg.valid && snapshot.selfKey.length == 64
     val editable = connected && !cfg.locked && cfg.state != RadioConfigState.PENDING
     var confirmation by remember { mutableStateOf<PendingConfirmation?>(null) }
+    // Never persist an authorization to edit RF across a new verified link or activity recreation.
+    var rfUnlocked by remember { mutableStateOf(false) }
+    var confirmRfEdit by remember { mutableStateOf(false) }
     var lastTarget by remember { mutableStateOf<SaveTarget?>(null) }
     var localErrorTarget by remember { mutableStateOf<SaveTarget?>(null) }
 
-    fun submit(request: RadioConfigRequest, expected: RadioSnapshot = snapshot) {
+    fun submit(request: RadioConfigRequest, expected: RadioSnapshot = snapshot): Boolean {
         // Use the existing VM's synchronized identity/configuration recheck;
         // never write a setting merely because its input value changed.
         if (vm.configureRadio(request, expected)) {
             lastTarget = request.target()
             localErrorTarget = null
+            return true
         } else {
             localErrorTarget = request.target()
+            return false
         }
     }
 
@@ -242,6 +249,17 @@ private fun RadioConfigurationForm(snapshot: RadioSnapshot, vm: RadioViewModel, 
                                 feedback(request.target())
                             } else Text("Path hash size: not reported / unsupported")
                         }
+                        key(cfg.multiAcks) {
+                            if (cfg.firmwareCode >= 7 && cfg.multiAcks in 0..1) {
+                                var extraAck by rememberSaveable { mutableStateOf(cfg.multiAcks) }
+                                val request = RadioConfigRequest(RadioConfigOperation.MULTI_ACKS, first = extraAck)
+                                ChoiceField("Extra acknowledgments", extraAck, listOf(0 to "Off", 1 to "On"), editable) { extraAck = it }
+                                Text("An extra acknowledgment adds radio traffic.", style = MaterialTheme.typography.bodySmall)
+                                SaveButton(label = "Save acknowledgments", enabled = extraAck != cfg.multiAcks && request.validFor(snapshot),
+                                    onClick = { submit(request) })
+                                feedback(request.target())
+                            }
+                        }
                         val clock = RadioConfigRequest(RadioConfigOperation.CLOCK)
                         Text("Radio clock", style = MaterialTheme.typography.titleSmall)
                         val offset = cfg.clockOffsetSeconds
@@ -262,13 +280,97 @@ private fun RadioConfigurationForm(snapshot: RadioSnapshot, vm: RadioViewModel, 
                     }
                 }
                 item(key = "rf") {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         HorizontalDivider()
-                        Text("RF configuration (read-only)", style = MaterialTheme.typography.titleMedium)
-                        Text("Frequency: ${cfg.frequencyMHz} MHz")
-                        Text("Bandwidth: ${cfg.bandwidthKHz} kHz")
-                        Text("Spreading factor: SF${cfg.spreadingFactor} · coding rate: ${cfg.codingRate}")
-                        Text("Transmit power: ${cfg.txPower} dBm · reported maximum: ${cfg.maxTxPower} dBm")
+                        Text("RF configuration", style = MaterialTheme.typography.titleMedium)
+                        if (!rfUnlocked) {
+                            Text("RF fields are locked. Unlock to edit.", style = MaterialTheme.typography.bodySmall)
+                            OutlinedButton(onClick = { confirmRfEdit = true },
+                                enabled = editable && (cfg.rfParametersEditable || cfg.txPowerEditable)) { Text("Edit RF") }
+                        } else {
+                            TextButton(onClick = { rfUnlocked = false }) { Text("Discard changes / lock RF") }
+                        }
+                        if (cfg.firmwareCode >= 9) Text(
+                            when (cfg.clientRepeatMode) {
+                                0 -> "Client repeat: off (preserved)"
+                                1 -> "Client repeat: on (preserved)"
+                                else -> "Client repeat: not reported; RF parameters cannot be changed safely."
+                            }, style = MaterialTheme.typography.bodySmall
+                        )
+                        key(cfg.frequencyMHz, cfg.bandwidthKHz, cfg.spreadingFactor, cfg.codingRate, cfg.txPower, rfUnlocked) {
+                            val frequencySaved = String.format(Locale.ROOT, "%.3f", cfg.frequencyMHz)
+                            val bandwidthSaved = String.format(Locale.ROOT, "%.3f", cfg.bandwidthKHz)
+                            var frequency by rememberSaveable { mutableStateOf(frequencySaved) }
+                            var bandwidth by rememberSaveable { mutableStateOf(bandwidthSaved) }
+                            var spreading by rememberSaveable { mutableIntStateOf(cfg.spreadingFactor) }
+                            var coding by rememberSaveable { mutableIntStateOf(cfg.codingRate) }
+                            var power by rememberSaveable { mutableStateOf(cfg.txPower.toString()) }
+                            val savedFrequency = rfWireUnits(frequencySaved, 150_000, 2_500_000)
+                            val savedBandwidth = rfWireUnits(bandwidthSaved, 7_000, 500_000)
+                            val matchIndex = rfPresets.indexOfFirst { it.frequencyKHz == savedFrequency &&
+                                it.bandwidthHz == savedBandwidth && it.sf == cfg.spreadingFactor && it.cr == cfg.codingRate }
+                            var presetChoice by rememberSaveable { mutableIntStateOf(matchIndex + 1) }
+                            val freq = rfWireUnits(frequency, 150_000, 2_500_000)
+                            val bw = rfWireUnits(bandwidth, 7_000, 500_000)
+                            val powerValue = power.trim().toIntOrNull()?.takeIf { it in -9..cfg.maxTxPower }
+                            val canEditParams = editable && rfUnlocked && cfg.rfParametersEditable
+                            val canEditPower = editable && rfUnlocked && cfg.txPowerEditable
+                            ChoiceField("Reference preset", presetChoice,
+                                listOf(0 to "Custom / current") + rfPresets.mapIndexed { index, preset -> index + 1 to preset.label },
+                                canEditParams) { index ->
+                                presetChoice = index
+                                rfPresets.getOrNull(index - 1)?.let { preset ->
+                                    frequency = String.format(Locale.ROOT, "%.3f", preset.frequencyKHz / 1000.0)
+                                    bandwidth = String.format(Locale.ROOT, "%.3f", preset.bandwidthHz / 1000.0)
+                                    spreading = preset.sf
+                                    coding = preset.cr
+                                }
+                            }
+                            Text("Offline reference presets fill fields only. They do not select a region, change power, or confirm local radio compliance.",
+                                style = MaterialTheme.typography.bodySmall)
+                            OutlinedTextField(frequency, { frequency = it; presetChoice = 0 }, Modifier.fillMaxWidth(),
+                                label = { Text("Frequency (MHz)") }, enabled = canEditParams, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = rfUnlocked && freq == null)
+                            OutlinedTextField(bandwidth, { bandwidth = it; presetChoice = 0 }, Modifier.fillMaxWidth(),
+                                label = { Text("Bandwidth (kHz)") }, enabled = canEditParams, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = rfUnlocked && bw == null)
+                            ChoiceField("Spreading factor", spreading, (5..12).map { it to "SF$it" }, canEditParams) {
+                                spreading = it; presetChoice = 0
+                            }
+                            ChoiceField("Coding rate", coding, (5..8).map { it to "4/$it" }, canEditParams) {
+                                coding = it; presetChoice = 0
+                            }
+                            val rf = if (freq != null && bw != null)
+                                RadioConfigRequest(RadioConfigOperation.RF_PARAMETERS, first = freq, second = bw,
+                                    third = spreading, fourth = coding) else null
+                            val changed = freq != savedFrequency || bw != savedBandwidth ||
+                                spreading != cfg.spreadingFactor || coding != cfg.codingRate
+                            SaveButton("Save RF parameters", enabled = canEditParams && changed && rf?.validFor(snapshot) == true,
+                                onClick = {
+                                    rf?.let { request ->
+                                        confirm(request, "Save RF settings?",
+                                            "Change $frequencySaved MHz / $bandwidthSaved kHz / SF${cfg.spreadingFactor} / 4/${cfg.codingRate} " +
+                                                "to $frequency MHz / $bandwidth kHz / SF$spreading / 4/$coding? " +
+                                                "Other radios may stop receiving messages. Use only settings supported by your hardware and permitted where you operate. " +
+                                                "This preserves transmit power and client repeat mode.")
+                                    }
+                                })
+                            feedback(SaveTarget(RadioConfigOperation.RF_PARAMETERS))
+                            OutlinedTextField(power, { power = it }, Modifier.fillMaxWidth(),
+                                label = { Text("Transmit power (dBm)") }, enabled = canEditPower, singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text), isError = rfUnlocked && powerValue == null,
+                                supportingText = { Text("Radio-reported maximum: ${cfg.maxTxPower} dBm (not a regulatory limit).") })
+                            val tx = powerValue?.let { RadioConfigRequest(RadioConfigOperation.TX_POWER, first = it) }
+                            SaveButton("Save transmit power", enabled = canEditPower && powerValue != cfg.txPower && tx?.validFor(snapshot) == true,
+                                onClick = {
+                                    tx?.let { confirm(it, "Save transmit power?",
+                                        "Change power from ${cfg.txPower} dBm to ${it.first} dBm? This may affect signal coverage. " +
+                                            "Check the allowed limits for your hardware, antenna and location.") }
+                                })
+                            feedback(SaveTarget(RadioConfigOperation.TX_POWER))
+                        }
+                        Text("RF parameters and power are separate radio commands. Reconnect to verify saved values. No advert is sent automatically.",
+                            style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 item(key = "channel-add") {
@@ -335,9 +437,24 @@ private fun RadioConfigurationForm(snapshot: RadioSnapshot, vm: RadioViewModel, 
         }
     }
 
+    if (confirmRfEdit) {
+        AlertDialog(
+            onDismissRequest = { confirmRfEdit = false },
+            title = { Text("Edit RF settings?") },
+            text = { Text("Changing RF settings could cause loss of signal with other nodes. Check the current network settings and your radio's supported band before editing. Nothing is written until you confirm Save.") },
+            confirmButton = {
+                TextButton(enabled = editable && (cfg.rfParametersEditable || cfg.txPowerEditable),
+                    onClick = { confirmRfEdit = false; rfUnlocked = true }) { Text("Edit RF") }
+            },
+            dismissButton = { TextButton(onClick = { confirmRfEdit = false }) { Text("Cancel") } }
+        )
+    }
+
     confirmation?.let { pending ->
         ConfigConfirmation(pending, snapshot, onDismiss = { confirmation = null }) {
-            submit(pending.request, pending.expected)
+            val saved = submit(pending.request, pending.expected)
+            if (saved && (pending.request.operation == RadioConfigOperation.RF_PARAMETERS ||
+                pending.request.operation == RadioConfigOperation.TX_POWER)) rfUnlocked = false
             confirmation = null
         }
     }

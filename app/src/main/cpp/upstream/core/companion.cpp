@@ -201,6 +201,8 @@ void Companion::connected() {
   chanReadsLeft_ = -1;  // the list is being read again: no adding channels until it's complete
   dupWarned_ = false;
   selfInfoValid = false;
+  fwCode = 0;
+  clientRepeatMode = -1;
   setState(R_SYNCING, "Connected, syncing...");
   queue({{CMD_DEVICE_QUERY, 3}, K_QUERY});
   std::vector<uint8_t> app = {CMD_APP_START, 1, 0, 0, 0, 0, 0, 0};
@@ -1010,7 +1012,7 @@ static bool validConfigName(const std::string &name) {
   return !name.empty() && name.size() <= 31 &&
          std::none_of(name.begin(), name.end(), [](unsigned char b) { return b < 32 || b == 127; });
 }
-bool Companion::configure(int operation, const std::string &text, int first, int second) {
+bool Companion::configure(int operation, const std::string &text, int first, int second, int third, int fourth) {
   if (!configAvailable()) return false;
   Cmd cmd;
   cmd.kind = K_CONFIG;
@@ -1096,6 +1098,36 @@ bool Companion::configure(int operation, const std::string &text, int first, int
       cmd.bytes.insert(cmd.bytes.end(), secret, secret + 16);
       break;
     }
+    case 11:  // RF parameters in protocol units: kHz, Hz, SF, CR denominator.
+      // v9+ SET_RADIO_PARAMS without the repeat byte disables client repeat.
+      // Do not write if the device did not report its current repeat mode.
+      if (fwCode <= 0 || (fwCode >= 9 && clientRepeatMode != 0 && clientRepeatMode != 1) ||
+          first < 150000 || first > 2500000 || second < 7000 || second > 500000 ||
+          third < 5 || third > 12 || fourth < 5 || fourth > 8) return false;
+      cmd.bytes = {CMD_SET_RADIO_PARAMS};
+      put32(cmd.bytes, (uint32_t)first);
+      put32(cmd.bytes, (uint32_t)second);
+      cmd.bytes.push_back((uint8_t)third);
+      cmd.bytes.push_back((uint8_t)fourth);
+      if (fwCode >= 9) cmd.bytes.push_back((uint8_t)clientRepeatMode);
+      cmd.onOk = [this, first, second, third, fourth]() {
+        freqMHz = first / 1000.0;
+        bwKHz = second / 1000.0;
+        sf = third;
+        cr = fourth;
+      };
+      break;
+    case 12:  // TX power, separate command: never silently clamp or change it with a preset.
+      if (fwCode <= 0 || maxTxPower < 0 || maxTxPower > 127 ||
+          first < -9 || first > maxTxPower) return false;
+      cmd.bytes = {CMD_SET_RADIO_TX_POWER, (uint8_t)(int8_t)first};
+      cmd.onOk = [this, first]() { txPower = first; };
+      break;
+    case 13:  // v7+ optional extra acknowledgement, preserve all other parameters.
+      if (fwCode < 7 || multiAcks > 1 || first < 0 || first > 1) return false;
+      cmd.bytes = {CMD_SET_OTHER_PARAMS, manualAdd, telemetry, locPolicy, (uint8_t)first};
+      cmd.onOk = [this, first]() { multiAcks = (uint8_t)first; };
+      break;
     default: return false;
   }
   configSlot_ = slot;
@@ -1838,6 +1870,7 @@ void Companion::frame(const uint8_t *d, size_t n) {
         model = cstr(d + 20, 40);
         fwVersion = cstr(d + 60, 20);
       }
+      clientRepeatMode = (fwCode >= 9 && n >= 81 && d[80] <= 1) ? d[80] : -1;
       pathHashMode = (n >= 82 && d[81] <= 2) ? d[81] : -1;
       done();
       break;

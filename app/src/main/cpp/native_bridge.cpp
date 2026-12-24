@@ -354,10 +354,10 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSendAdvert(JNIEnv *, jobj
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_org_meshtop_android_meshcore_NativeMeshCore_nativeConfigure(JNIEnv *env, jobject, jlong handle,
-                                                               jint operation, jstring text, jint first, jint second) {
+                                                               jint operation, jstring text, jint first, jint second, jint third, jint fourth) {
     auto *s = session(handle);
     if (!s || !text) return JNI_FALSE;
-    const bool queued = s->companion.configure(operation, fromJString(env, text), first, second);
+    const bool queued = s->companion.configure(operation, fromJString(env, text), first, second, third, fourth);
     if (queued) s->recordEvent("RADIO_CONFIG queued operation=" + std::to_string(operation));
     return queued ? JNI_TRUE : JNI_FALSE;
 }
@@ -451,6 +451,8 @@ Java_org_meshtop_android_meshcore_NativeMeshCore_nativeSnapshot(JNIEnv *env, job
       << ",\"codingRate\":" << c.cr
       << ",\"txPower\":" << c.txPower
       << ",\"maxTxPower\":" << c.maxTxPower
+      << ",\"clientRepeatMode\":" << c.clientRepeatMode
+      << ",\"multiAcks\":" << static_cast<int>(c.multiAcks)
       << ",\"locationPolicy\":" << static_cast<int>(c.locPolicy)
       << ",\"manualAdd\":" << static_cast<int>(c.manualAdd)
       << ",\"pathHashMode\":" << c.pathHashMode
