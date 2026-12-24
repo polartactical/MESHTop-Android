@@ -78,7 +78,9 @@
 
 - PR #49 (0.4.1-49): About refinements, privacy and direct-dependency notices, signing checklist and manual-only CI. Merged; owner confirmed debug and signed release APKs worked.
 
-- PR #50 (0.5.0-RC1, versionCode 45): first feature-frozen release candidate; optional local release signing and release notes. Owner regression and signed upgrade acceptance pending. Create the separate clean MeshHalla repository only after the candidate is merged and tested.
+- PR #50 (0.5.0-RC1, versionCode 45): first feature-frozen release candidate; optional local release signing and release notes. Merged; owner hit a Gradle 9.6/AGP 8.9.2 compatibility error before signing could run.
+
+- PR #51 (0.5.0-RC2, versionCode 46): pin Gradle 8.11.1 for AGP 8.9.2, remove Gradle 9.4+ parallel sync setting, retain optional local signing. Create the separate clean MeshHalla repository only after the corrected candidate is merged and tested.
 
 ## First stable release — 0.5.0 target
 
@@ -94,7 +96,8 @@ Feature freeze. Prioritize reliable existing functions rather than introducing n
 | #47 | Editable RF settings, confirmations, reference presets, extra acknowledgments |
 | #48 | Approved application name, launcher icon, About section, upstream credits |
 | #49 | Release documentation, privacy review, signing readiness and installation/upgrade checks |
-| #50 | 0.5.0-RC1 candidate, local regression validation and blocking fixes before stable |
+| #50 | 0.5.0-RC1 candidate and optional local signing |
+| #51 | 0.5.0-RC2 toolchain compatibility fix and local regression validation before stable |
 
 Before release, test direct/flood adverts, send/receive and acknowledgements on two radios, scan/disconnect/reconnect and switching radios, history/drafts/retention after app restart, online/offline/radio-only rendering, favorites and filters, long sessions, and portrait/landscape. Repeater and multi-hop claims require a real repeater or must be documented as not fully hardware-validated. Do not describe a radio acceptance as a remote delivery receipt. Keep Map Pack Creator 0.1.0 unchanged. Release signing is owner-controlled.
 

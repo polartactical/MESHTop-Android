@@ -1,6 +1,6 @@
 # MeshHalla (Android)
 
-Native Android companion client for MeshCore Companion Radio, formerly MESHTop Android and based on the user-supplied MESHTop upstream source snapshot. Current release candidate: **0.5.0-RC1** (PR #50, versionCode 45). [Release notes](docs/RELEASE_NOTES.md) · [Local release signing](docs/RELEASE_SIGNING.md).
+Native Android companion client for MeshCore Companion Radio, formerly MESHTop Android and based on the user-supplied MESHTop upstream source snapshot. Current release candidate: **0.5.0-RC2** (PR #51, versionCode 46). [Release notes](docs/RELEASE_NOTES.md) · [Local release signing](docs/RELEASE_SIGNING.md).
 
 ## Branding and upgrade compatibility (0.4.1-48)
 
@@ -8,14 +8,14 @@ MeshHalla adopts an original MH mesh-network launcher mark with dark background,
 
 The repository, package/namespace and application ID (`org.meshtop.android`, debug suffix `.debug`), local database and preference names, map pack storage, protocol implementation and debug export format identifier `MESHTop-debug-export` are unchanged. Display names and suggested traffic CSV filenames use MeshHalla. Existing installations can update in place when signed with the same key; no data migration or uninstall is required. Original MESHTop upstream and Map Pack Creator remain separate.
 
-Owner acceptance: compile locally, upgrade using the existing signing key, verify launcher name/icon in portrait/landscape, adaptive and themed icon if supported; open About, each offline notice and return using Back; inspect version, project links, map/messages/history, favorites, settings, and offline packs. The owner reported PR #47 looking good but did not test switching to another RF frequency. Actual frequency switching and read-back remain unverified. PR #48 and #49 were owner-tested; the owner confirmed that the PR #49 debug APK and signed release APK worked. PR #50 remains pending local acceptance.
+Owner acceptance: compile locally, upgrade using the existing signing key, verify launcher name/icon in portrait/landscape, adaptive and themed icon if supported; open About, each offline notice and return using Back; inspect version, project links, map/messages/history, favorites, settings, and offline packs. The owner reported PR #47 looking good but did not test switching to another RF frequency. Actual frequency switching and read-back remain unverified. PR #48 and #49 were owner-tested; the owner confirmed that the PR #49 debug APK and signed release APK worked. PR #50 encountered an AGP/Gradle compatibility error before plugin configuration. PR #51 pins the Gradle runtime to the AGP 8.9.2 baseline and remains pending local acceptance.
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
 - JDK 17
 - Android NDK 27.0.12077973
 - CMake 3.22.1
-- Android Gradle Plugin 8.9.2; the checked-in wrapper currently selects Gradle 9.6.0 (retain the owner's tested setup; verify on a clean checkout).
+- Android Gradle Plugin 8.9.2 with the pinned Gradle 8.11.1 wrapper and JDK 17. Do not auto-upgrade to Gradle 9.6+: AGP 8.x references a removed internal Problems API. Keep the wrapper selected in Android Studio.
 
 ## Build
 Open this directory in Android Studio, allow Gradle sync, and install the requested SDK/NDK/CMake components.
@@ -26,7 +26,7 @@ Open this directory in Android Studio, allow Gradle sync, and install the reques
 ./gradlew :app:bundleRelease
 ```
 
-On Windows use `gradlew.bat` instead of `./gradlew`. The wrapper JAR and properties are included.
+On Windows use `gradlew.bat` instead of `./gradlew`. The wrapper JAR and properties are included. After fetching PR #51, verify the selected runtime with `gradlew.bat --version` (Gradle 8.11.1); reload Gradle in Android Studio using the wrapper distribution and JDK 17. The first sync may download this distribution. Do not accept an incompatible automatic Gradle upgrade.
 
 The release build must be signed by the project owner before distribution. PR #50 adds optional release signing from four MeshHalla-specific properties in the user's local Gradle home (see [setup](docs/RELEASE_SIGNING.md)). Without those properties, assembleRelease still produces an unsigned APK; incomplete or invalid signing settings fail rather than producing an unexpectedly unsigned build. Keep signing keys and credentials outside Git. PRs are source-only; builds and device acceptance belong to the owner. See the [release checklist](docs/RELEASE_CHECKLIST.md).
 

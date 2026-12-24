@@ -1,6 +1,6 @@
-# MeshHalla 0.5.0-RC1
+# MeshHalla 0.5.0-RC2
 
-First release candidate (PR #50, versionCode 45). Android 10 (API 29) and above; intended for compatible MeshCore Companion Radio firmware using Nordic UART over Bluetooth LE.
+Corrected release candidate (PR #51, versionCode 46). Android 10 (API 29) and above; intended for compatible MeshCore Companion Radio firmware using Nordic UART over Bluetooth LE.
 
 ## What's included
 
@@ -13,7 +13,7 @@ First release candidate (PR #50, versionCode 45). Android 10 (API 29) and above;
 
 ## Validation status
 
-The owner reports that PR #49 compiled in debug and release modes and that a signed release APK was installed and worked. Earlier feature checks were reported working across multiple phone and radio tests; the report does not establish complete device, firmware, accessibility, retention or long-session coverage. PR #50 is source-only pending local regression and signing checks.
+The owner reports that PR #49 compiled in debug and release modes and that a signed release APK was installed and worked. Earlier feature checks were reported working across multiple phone and radio tests; the report does not establish complete device, firmware, accessibility, retention or long-session coverage. PR #50 was merged, but the owner reported Gradle 9.6.0 failing during application of AGP 8.9.2 because of a removed internal Gradle API. PR #51 selects the documented Gradle 8.11.1 baseline, retains the PR #50 signing changes, and awaits local compilation, regression and signing checks.
 
 ## Limitations and deferred work
 
@@ -27,4 +27,4 @@ See [release checklist](RELEASE_CHECKLIST.md), [local signing](RELEASE_SIGNING.m
 
 ## Upgrade and repository continuity
 
-The package/namespace, release ID org.meshtop.android, debug suffix .debug, database/preferences/storage identifiers, and diagnostic export format are unchanged. Use the same key for an in-place upgrade. The separate clean MeshHalla repository is planned after this candidate is merged and owner-tested, retaining source provenance, credits and license. The original repository stays intact. Map Pack Creator 0.1.0 is unchanged.
+The package/namespace, release ID org.meshtop.android, debug suffix .debug, database/preferences/storage identifiers, and diagnostic export format are unchanged. Use the same key for an in-place upgrade. The separate clean MeshHalla repository is planned after the corrected candidate is merged and owner-tested, retaining source provenance, credits and license. The original repository stays intact. Map Pack Creator 0.1.0 is unchanged.
