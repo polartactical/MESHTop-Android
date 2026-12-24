@@ -172,7 +172,9 @@ internal fun MessageConversationScreen(
     // The resized app shell already accounts for the IME; the transcript
     // alone receives the remaining height above the fixed composer.
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val layout = conversationWindowLayout(maxWidth.value, maxHeight.value, imeVisible, LocalDensity.current.fontScale)
+        // Capture the outer BoxWithConstraintsScope value before entering ColumnScope.
+        val availableHeight = maxHeight
+        val layout = conversationWindowLayout(maxWidth.value, availableHeight.value, imeVisible, LocalDensity.current.fontScale)
         val compact = layout.compact
         val veryCompact = layout.veryCompact
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 8.dp)) {
@@ -246,7 +248,7 @@ internal fun MessageConversationScreen(
             // validation issue remain reachable by scrolling this compact area.
             Column(
                 Modifier.fillMaxWidth().then(if (layout.scrollComposer)
-                    Modifier.heightIn(max = maxHeight).verticalScroll(rememberScrollState()) else Modifier),
+                    Modifier.heightIn(max = availableHeight).verticalScroll(rememberScrollState()) else Modifier),
                 verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 8.dp)
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,

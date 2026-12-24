@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-45 (responsive layout and accessibility stabilization).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-46 (responsive layout compile fix).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -228,6 +228,10 @@ Owner regression: upgrade without clearing app data; create and read messages an
 - Radio settings heading and contact actions scroll/wrap in short or narrow layouts. Improved accessible names for conversation options, unread counts, map sections and contact management. Native marker interaction and screen-reader behavior still require device testing; MAP → Tools → Search nodes is an alternate list-based entry point.
 
 Local acceptance: compile and upgrade without clearing data; try portrait, landscape, tablet/split screen, large system font/display size, Gboard or another keyboard, system Back and TalkBack. Exercise all five tabs, application/radio settings, direct/flood advert dialogs, direct/channel composing, FEED/Analytics export, map menus/filters, online/offline/radio-only maps, and favorite/watch actions. Run `ResponsiveLayoutTest` locally. No build, emulator or tests were run by the contributor.
+
+## Responsive layout compile fix (0.4.1-46)
+
+Capture the measured conversation height in `BoxWithConstraints` before entering the nested composer `Column`. This resolves the PR #45 Kotlin implicit-receiver compile error without changing the layout policy or message behavior. Local rebuild and device acceptance pending.
 
 ## Protocol regression test
 On a host with a C++20 compiler:

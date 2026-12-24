@@ -70,6 +70,8 @@
 
 - PR #45 (0.4.1-45): responsive navigation, compact settings access, bounded feed and analytics scrolling, keyboard-constrained composer, adaptive map overlay and accessibility labels. Added pure layout-policy test sources; local compile, device and TalkBack acceptance pending.
 
+- PR #46 (0.4.1-46): fix the PR #45 Compose scope compile error in the compact message composer by capturing the outer measured height. Local rebuild pending; rebranding moves to #47.
+
 ## First stable release — 0.5.0 target
 
 Feature freeze. Prioritize reliable existing functions rather than introducing new functionality. PR numbers are indicative and may move when regressions are found.
@@ -80,9 +82,10 @@ Feature freeze. Prioritize reliable existing functions rather than introducing n
 | #43 | GATT lifecycle, scan/connection failure recovery, reconnection and background reliability |
 | #44 | Data persistence, message history/replay, retention, cache cleanup and process lifecycle |
 | #45 | Portrait/landscape/tablet, keyboard and accessibility regression sweep |
-| #46 | Approved application name, launcher icon, About section, upstream credits |
-| #47 | Release documentation, privacy review, signing readiness and installation/upgrade checks |
-| #48 | 0.5.0-RC1 candidate, local regression validation and blocking fixes before stable |
+| #46 | Compile fix for PR #45 compact conversation composer |
+| #47 | Approved application name, launcher icon, About section, upstream credits |
+| #48 | Release documentation, privacy review, signing readiness and installation/upgrade checks |
+| #49 | 0.5.0-RC1 candidate, local regression validation and blocking fixes before stable |
 
 Before release, test direct/flood adverts, send/receive and acknowledgements on two radios, scan/disconnect/reconnect and switching radios, history/drafts/retention after app restart, online/offline/radio-only rendering, favorites and filters, long sessions, and portrait/landscape. Repeater and multi-hop claims require a real repeater or must be documented as not fully hardware-validated. Do not describe a radio acceptance as a remote delivery receipt. Keep Map Pack Creator 0.1.0 unchanged. Release signing is owner-controlled.
 
