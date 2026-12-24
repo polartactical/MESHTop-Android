@@ -1,0 +1,17 @@
+# Machine-specific Android/Gradle outputs and credentials
+.gradle/
+.idea/
+*.iml
+local.properties
+build/
+.cxx/
+.externalNativeBuild/
+*.apk
+*.aab
+*.apks
+*.jks
+*.keystore
+key.properties
+keystore.properties
+.DS_Store
+Thumbs.db

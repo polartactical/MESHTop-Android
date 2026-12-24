@@ -47,16 +47,20 @@ private const val PROJECT_URL = "https://github.com/polartactical/MESHTop-Androi
 private const val UPSTREAM_URL = "https://github.com/HamRadioDude/MESHTop"
 
 private data class AboutNotice(val title: String, val asset: String)
+private val privacyNotice = AboutNotice("Privacy and local data", "notices/PRIVACY.md")
 private val aboutNotices = listOf(
-    AboutNotice("MESHTop MIT license", "notices/MESHTop-MIT.txt"),
+    AboutNotice("Upstream MIT license", "notices/MESHTop-MIT.txt"),
     AboutNotice("Upstream notices", "notices/UPSTREAM-NOTICES.md"),
-    AboutNotice("Original upstream credits", "notices/CREDITS-UPSTREAM.md")
+    AboutNotice("Original upstream credits", "notices/CREDITS-UPSTREAM.md"),
+    AboutNotice("Android dependency notices", "notices/ANDROID-DEPENDENCIES.md"),
+    AboutNotice("Apache 2.0 license", "notices/APACHE-2.0.txt"),
+    AboutNotice("MapLibre Native license", "notices/MAPLIBRE-LICENSE.txt")
 )
 
 @Composable
 internal fun AboutScreen(onBack: () -> Unit) {
     var noticeAsset by rememberSaveable { mutableStateOf<String?>(null) }
-    val selectedNotice = aboutNotices.firstOrNull { it.asset == noticeAsset }
+    val selectedNotice = (aboutNotices + privacyNotice).firstOrNull { it.asset == noticeAsset }
     BackHandler(enabled = selectedNotice != null) { noticeAsset = null }
     if (selectedNotice != null) {
         AboutNoticeScreen(selectedNotice, onBack = { noticeAsset = null })
@@ -90,28 +94,28 @@ internal fun AboutScreen(onBack: () -> Unit) {
                         Text("Version ${BuildConfig.VERSION_NAME}", color = MaterialTheme.colorScheme.primary)
                     }
                 }
-                Text("Previously MESHTop Android. Monitor your mesh, explore the map, exchange messages and manage a compatible companion radio.")
+                Text("Monitor your mesh, explore the map, exchange messages and manage a compatible companion radio.")
                 HorizontalDivider()
                 SelectionContainer {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Version code: ${BuildConfig.VERSION_CODE}")
                         Text("Build: ${BuildConfig.BUILD_TYPE}")
                         Text("Git commit: ${BuildConfig.GIT_COMMIT}")
-                        Text("Application ID: ${BuildConfig.APPLICATION_ID}")
+                        Text("Application ID (upgrade compatibility): ${BuildConfig.APPLICATION_ID}")
                     }
                 }
                 Text("Independent community project, not an official or endorsed MeshCore application.",
                     style = MaterialTheme.typography.bodySmall)
                 OutlinedButton(onClick = { openLink(PROJECT_URL) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Project source and issues")
+                    Text("MeshHalla source and issues")
                 }
             }
         }
         item(key = "about-credits") {
             AboutCard {
                 Text("Credits", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                Text("Based on the portable MESHTop companion implementation by HamRadioDude / DudeTested, distributed under the MIT license.")
-                TextButton(onClick = { openLink(UPSTREAM_URL) }) { Text("Original MESHTop project") }
+                Text("MeshHalla is based on the portable MESHTop companion implementation by HamRadioDude / DudeTested, distributed under the MIT license.")
+                TextButton(onClick = { openLink(UPSTREAM_URL) }) { Text("Original upstream project") }
                 Text("MeshCore contributors and the open companion protocol; meshcore-open for reference behavior and presets.")
                 TextButton(onClick = { openLink("https://github.com/meshcore-dev/MeshCore") }) { Text("MeshCore") }
                 TextButton(onClick = { openLink("https://github.com/zjs81/meshcore-open") }) { Text("meshcore-open") }
@@ -124,7 +128,7 @@ internal fun AboutScreen(onBack: () -> Unit) {
         item(key = "about-notices") {
             AboutCard {
                 Text("Licenses and notices", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
-                Text("Original upstream notices are included in this app. Some inventory entries refer to the upstream desktop or firmware builds, not to MeshHalla.")
+                Text("Original upstream credits and Android dependency notices are available offline. Some original credits refer to desktop or firmware builds that are not part of MeshHalla.")
                 aboutNotices.forEach { notice ->
                     OutlinedButton(onClick = { noticeAsset = notice.asset }, modifier = Modifier.fillMaxWidth()) {
                         Text(notice.title)
@@ -137,6 +141,9 @@ internal fun AboutScreen(onBack: () -> Unit) {
                 Text("Local data and connectivity", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                 Text("Radio exchanges use Bluetooth. History, saved nodes, favorites and traffic records are stored on this device. The online basemap uses an internet service; offline and radio-only modes are available.")
                 Text("Diagnostic exports may contain radio identifiers and reported coordinates. Review before sharing.")
+                OutlinedButton(onClick = { noticeAsset = privacyNotice.asset }, modifier = Modifier.fillMaxWidth()) {
+                    Text(privacyNotice.title)
+                }
             }
         }
     }
