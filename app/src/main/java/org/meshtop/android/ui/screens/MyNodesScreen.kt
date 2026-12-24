@@ -3,6 +3,8 @@ package org.meshtop.android.ui.screens
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -183,12 +187,11 @@ internal fun MyNodesScreen(vm: MyNodesViewModel) {
             }
         }
         item(key = "filters") {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 NodeListFilter.entries.forEach { choice ->
                     FilterChip(
                         selected = filter == choice.name, onClick = { filter = choice.name },
-                        label = { Text(choice.title, fontSize = 12.sp) },
-                        modifier = Modifier.weight(1f)
+                        label = { Text(choice.title, fontSize = 12.sp) }
                     )
                 }
             }
@@ -244,7 +247,9 @@ private fun WatchNodeCard(row: WatchRow, onToggle: () -> Unit) {
                     }
                     Text("${roleName(row.role)} · ${row.key.take(12)}", color = WatchMuted, fontSize = 11.sp)
                 }
-                TextButton(onClick = onToggle) { Text(if (row.watched) "Unwatch" else "Watch") }
+                TextButton(onClick = onToggle, modifier = Modifier.semantics {
+                    contentDescription = "${if (row.watched) "Unwatch" else "Watch"} ${row.name}"
+                }) { Text(if (row.watched) "Unwatch" else "Watch") }
             }
             if (row.watched) {
                 Text(activityLabel, color = activityColor, fontWeight = FontWeight.Bold, fontSize = 12.sp)

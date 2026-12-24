@@ -115,7 +115,7 @@ internal fun AppSettingsScreen(
             item {
                 SettingsCard("Display") {
                     SettingToggle("Compact app header", state.compactHeader,
-                        "Hide the large app title to leave more room for content. Settings remains available in STATUS.") {
+                        "Show a smaller app header. Settings remains available from the cog or STATUS.") {
                         settings.update { previous -> previous.copy(compactHeader = it) }
                     }
                     SettingToggle("Keep screen awake", state.keepScreenAwake,

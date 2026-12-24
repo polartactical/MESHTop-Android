@@ -61,25 +61,26 @@ internal fun TrafficAnalyticsScreen(vm: RadioViewModel, openSavedAnalytics: Bool
     val saveCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) {
         vm.finishTrafficExport(it)
     }
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val modeSelector: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(selected = !saved, onClick = { saved = false }, label = { Text("Live session") })
             FilterChip(selected = saved, onClick = { saved = true }, label = { Text("Saved history") })
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            if (saved) SavedTrafficAnalyticsScreen(vm) { window ->
-                vm.stageSavedTrafficExport(window)
-                saveCsv.launch("meshtop-saved-traffic-${System.currentTimeMillis()}.csv")
-            } else LiveTrafficAnalyticsScreen(vm) { csv ->
-                vm.stageTrafficExport(csv)
-                saveCsv.launch("meshtop-traffic-${System.currentTimeMillis()}.csv")
-            }
-        }
+    }
+    // The secondary selector scrolls with analytics instead of stacking two
+    // immovable navigation rows above the charts in landscape.
+    if (saved) SavedTrafficAnalyticsScreen(vm, modeSelector) { window ->
+        vm.stageSavedTrafficExport(window)
+        saveCsv.launch("meshtop-saved-traffic-${System.currentTimeMillis()}.csv")
+    } else LiveTrafficAnalyticsScreen(vm, modeSelector) { csv ->
+        vm.stageTrafficExport(csv)
+        saveCsv.launch("meshtop-traffic-${System.currentTimeMillis()}.csv")
     }
 }
 
 @Composable
-private fun LiveTrafficAnalyticsScreen(vm: RadioViewModel, onExport: (String) -> Unit) {
+private fun LiveTrafficAnalyticsScreen(vm: RadioViewModel, modeSelector: @Composable () -> Unit, onExport: (String) -> Unit) {
     val history by vm.trafficHistory.collectAsState()
     val exportStatus by vm.trafficExportStatus.collectAsState()
     var period by rememberSaveable { mutableStateOf(TrafficPeriod.FIFTEEN_MINUTES) }
@@ -101,6 +102,7 @@ private fun LiveTrafficAnalyticsScreen(vm: RadioViewModel, onExport: (String) ->
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
+        item(key = "mode-selector") { modeSelector() }
         item {
             Text("RADIO TRAFFIC ANALYTICS", color = AnalyticsTeal, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Text(
@@ -145,7 +147,7 @@ private fun LiveTrafficAnalyticsScreen(vm: RadioViewModel, onExport: (String) ->
 }
 
 @Composable
-private fun SavedTrafficAnalyticsScreen(vm: RadioViewModel, onExport: (SavedTrafficWindow) -> Unit) {
+private fun SavedTrafficAnalyticsScreen(vm: RadioViewModel, modeSelector: @Composable () -> Unit, onExport: (SavedTrafficWindow) -> Unit) {
     val state by vm.savedTraffic.collectAsState()
     val exportStatus by vm.trafficExportStatus.collectAsState()
     var period by rememberSaveable { mutableStateOf(SavedTrafficPeriod.ONE_DAY) }
@@ -162,6 +164,7 @@ private fun SavedTrafficAnalyticsScreen(vm: RadioViewModel, onExport: (SavedTraf
     }
     val result = state.window?.takeIf { it.period == period }
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        item(key = "mode-selector") { modeSelector() }
         item {
             Text("SAVED RADIO TRAFFIC", color = AnalyticsTeal, fontSize = 13.sp, fontWeight = FontWeight.Bold)
             Text("Across companion links, including earlier app runs. May combine different radios or frequencies.",

@@ -1,6 +1,6 @@
 # MESHTop Android
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-44 (data persistence stabilization).
+Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-45 (responsive layout and accessibility stabilization).
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35
@@ -218,6 +218,16 @@ Owner acceptance checks (not run):
 - No SQLite schema, application ID, map pack, or radio protocol changes. These are best-effort normal lifecycle improvements, not a promise that pending writes survive Android process termination, force-stop, power loss or storage failure.
 
 Owner regression: upgrade without clearing app data; create and read messages and drafts; background/reopen, dismiss/relaunch, and switch between radios; clear a conversation and verify replay does not restore cleared rows; verify traffic retention/clear and cached node removal/re-advert; check favorites and offline maps. Run `ArchiveIoQueueTest` and `ConversationHistoryMergeTest` locally. No build or test run was performed for this PR.
+
+## Responsive layout and accessibility stabilization (0.4.1-45)
+
+- Measured window dimensions, keyboard visibility and larger text determine compact navigation/header behavior; wide windows use the rail, compact portrait retains the settings cog where space permits, and STATUS always provides a settings entry.
+- FEED uses one bounded scrolling list for the summary, debug export and packets; Analytics mode controls scroll with their corresponding live/saved list. Horizontal filter rows remain reachable in narrow windows.
+- Conversations prioritize the composer and explicit Send in very short keyboard-resized windows. The title/Back header returns on keyboard dismissal; the byte counter and validation detail remain scrollable in the smallest windows. Narrow or large-text headers move additional actions into the conversation menu. Existing draft, retry, receipt and send behavior is unchanged.
+- Map menus remain overlays on the full-size map; a narrow expanded menu can temporarily cover the menu rail. Map rendering, native markers and offline map selection are unchanged.
+- Radio settings heading and contact actions scroll/wrap in short or narrow layouts. Improved accessible names for conversation options, unread counts, map sections and contact management. Native marker interaction and screen-reader behavior still require device testing; MAP → Tools → Search nodes is an alternate list-based entry point.
+
+Local acceptance: compile and upgrade without clearing data; try portrait, landscape, tablet/split screen, large system font/display size, Gboard or another keyboard, system Back and TalkBack. Exercise all five tabs, application/radio settings, direct/flood advert dialogs, direct/channel composing, FEED/Analytics export, map menus/filters, online/offline/radio-only maps, and favorite/watch actions. Run `ResponsiveLayoutTest` locally. No build, emulator or tests were run by the contributor.
 
 ## Protocol regression test
 On a host with a C++20 compiler:
