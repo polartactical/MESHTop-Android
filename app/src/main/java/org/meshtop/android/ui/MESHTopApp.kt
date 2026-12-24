@@ -120,6 +120,7 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                     // Scanning is a foreground discovery action, not a
                     // persistent background task. Keep the existing link alive.
                     vm.stopScan()
+                    vm.flushLocalData()
                 }
                 else -> Unit
             }

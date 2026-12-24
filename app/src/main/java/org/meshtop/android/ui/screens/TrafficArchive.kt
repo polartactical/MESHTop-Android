@@ -1,10 +1,8 @@
 package org.meshtop.android.ui.screens
 
 import android.content.Context
-import kotlinx.coroutines.CancellationException
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,86 +29,33 @@ private sealed interface TrafficArchiveCommand {
 }
 
 /**
- * All SQLite work is serialized on an IO coroutine, never on the native lock.
+ * All SQLite work is serialized on a process IO executor, never on the native lock.
  * Reception batches use a bounded, non-blocking queue. If storage fails or
  * falls behind, report the lost archive records rather than stalling BLE.
  */
 internal class TrafficArchive(context: Context, scope: CoroutineScope) {
     private val runId = UUID.randomUUID().toString()
-    private val commands = Channel<TrafficArchiveCommand>(128)
+    // Only the process traffic executor reads/writes this selection.
+    private var selectedPeriod: SavedTrafficPeriod? = null
     private val store = TrafficArchiveStore(context.applicationContext)
     private val queryLock = Any()
     private var requestedPeriod: SavedTrafficPeriod? = null
     private var queryQueued = false
     private val _state = MutableStateFlow(TrafficArchiveState())
     val state = _state.asStateFlow()
+    private val queue = ArchiveIoQueue(ArchiveExecutors.traffic, 128) { error ->
+        Log.w("MESHTopTraffic", "Traffic worker failed: ${error.javaClass.simpleName}")
+        _state.update { it.copy(loading = false, busy = false, error = "Archive worker failed: ${error.javaClass.simpleName}") }
+    }
 
     init {
-        scope.launch(Dispatchers.IO) {
-            var selectedPeriod: SavedTrafficPeriod? = null
+        queue.offer {
             try {
-                try {
-                    store.maintain(System.currentTimeMillis())
-                    val info = store.info()
-                    _state.update { it.copy(info = info, loading = false) }
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    _state.update { it.copy(loading = false, error = "Archive open failed: ${error.javaClass.simpleName}") }
-                }
-                for (command in commands) {
-                    val now = System.currentTimeMillis()
-                    try {
-                        when (command) {
-                            is TrafficArchiveCommand.Append -> store.append(command.linkId, command.samples, now)
-                            TrafficArchiveCommand.Query -> {
-                                val period = synchronized(queryLock) {
-                                    val next = requestedPeriod
-                                    requestedPeriod = null
-                                    queryQueued = false
-                                    next
-                                }
-                                if (period != null) {
-                                    selectedPeriod = period
-                                    store.maintain(now)
-                                    refresh(period, now)
-                                }
-                            }
-                            is TrafficArchiveCommand.SetRetention -> {
-                                store.setRetention(command.days, now)
-                                // Mutation succeeded; replace the previously displayed result
-                                // before clearing busy, so deleted rows cannot be exported.
-                                refresh(selectedPeriod, now, finishControl = true)
-                            }
-                            TrafficArchiveCommand.Clear -> {
-                                store.clear()
-                                refresh(selectedPeriod, now, finishControl = true)
-                            }
-                            TrafficArchiveCommand.Maintain -> {
-                                store.maintain(now)
-                                val info = store.info()
-                                _state.update { it.copy(info = info) }
-                            }
-                        }
-                    } catch (error: CancellationException) {
-                        throw error
-                    } catch (error: Exception) {
-                        val lost = if (command is TrafficArchiveCommand.Append) command.samples.size.toLong() else 0L
-                        val control = command is TrafficArchiveCommand.SetRetention || command == TrafficArchiveCommand.Clear
-                        val invalidate = control || command == TrafficArchiveCommand.Query
-                        _state.update { previous ->
-                            previous.copy(
-                                loading = false,
-                                busy = if (control) false else previous.busy,
-                                window = if (invalidate) null else previous.window,
-                                lostThisRun = previous.lostThisRun + lost,
-                                error = "Archive operation failed: ${error.javaClass.simpleName}"
-                            )
-                        }
-                    }
-                }
-            } finally {
-                store.close()
+                store.maintain(System.currentTimeMillis())
+                val info = store.info()
+                _state.update { it.copy(info = info, loading = false) }
+            } catch (error: Exception) {
+                _state.update { it.copy(loading = false, error = "Archive open failed: ${error.javaClass.simpleName}") }
             }
         }
         // Enforce retention while this ViewModel is alive even without RX
@@ -118,7 +63,55 @@ internal class TrafficArchive(context: Context, scope: CoroutineScope) {
         scope.launch {
             while (isActive) {
                 delay(60_000L)
-                commands.trySend(TrafficArchiveCommand.Maintain)
+                enqueue(TrafficArchiveCommand.Maintain)
+            }
+        }
+    }
+
+    private fun enqueue(command: TrafficArchiveCommand): Boolean = queue.offer {
+        val now = System.currentTimeMillis()
+        try {
+            when (command) {
+                is TrafficArchiveCommand.Append -> store.append(command.linkId, command.samples, now)
+                TrafficArchiveCommand.Query -> {
+                    val period = synchronized(queryLock) {
+                        val next = requestedPeriod
+                        requestedPeriod = null
+                        queryQueued = false
+                        next
+                    }
+                    if (period != null) {
+                        selectedPeriod = period
+                        store.maintain(now)
+                        refresh(period, now)
+                    }
+                }
+                is TrafficArchiveCommand.SetRetention -> {
+                    store.setRetention(command.days, now)
+                    refresh(selectedPeriod, now, finishControl = true)
+                }
+                TrafficArchiveCommand.Clear -> {
+                    store.clear()
+                    refresh(selectedPeriod, now, finishControl = true)
+                }
+                TrafficArchiveCommand.Maintain -> {
+                    store.maintain(now)
+                    val info = store.info()
+                    _state.update { it.copy(info = info) }
+                }
+            }
+        } catch (error: Exception) {
+            val lost = if (command is TrafficArchiveCommand.Append) command.samples.size.toLong() else 0L
+            val control = command is TrafficArchiveCommand.SetRetention || command == TrafficArchiveCommand.Clear
+            val invalidate = control || command == TrafficArchiveCommand.Query
+            _state.update { previous ->
+                previous.copy(
+                    loading = false,
+                    busy = if (control) false else previous.busy,
+                    window = if (invalidate) null else previous.window,
+                    lostThisRun = previous.lostThisRun + lost,
+                    error = "Archive operation failed: ${error.javaClass.simpleName}"
+                )
             }
         }
     }
@@ -132,7 +125,7 @@ internal class TrafficArchive(context: Context, scope: CoroutineScope) {
 
     fun record(session: Long, samples: List<TrafficObservation>) {
         if (samples.isEmpty()) return
-        if (commands.trySend(TrafficArchiveCommand.Append(archiveLinkId(runId, session), samples)).isFailure) {
+        if (!enqueue(TrafficArchiveCommand.Append(archiveLinkId(runId, session), samples.toList()))) {
             _state.update { it.copy(lostThisRun = it.lostThisRun + samples.size,
                 error = "Archive queue full or unavailable") }
         }
@@ -145,7 +138,7 @@ internal class TrafficArchive(context: Context, scope: CoroutineScope) {
             requestedPeriod = period
             if (!queryQueued) {
                 queryQueued = true
-                if (commands.trySend(TrafficArchiveCommand.Query).isFailure) {
+                if (!enqueue(TrafficArchiveCommand.Query)) {
                     queryQueued = false
                     _state.update { it.copy(error = "Archive busy; retrying on next refresh") }
                 }
@@ -162,10 +155,11 @@ internal class TrafficArchive(context: Context, scope: CoroutineScope) {
     private fun control(command: TrafficArchiveCommand) {
         if (_state.value.busy) return
         _state.update { it.copy(busy = true, error = null) }
-        if (commands.trySend(command).isFailure) {
+        if (!enqueue(command)) {
             _state.update { it.copy(busy = false, error = "Archive busy; please retry") }
         }
     }
 
-    fun close() { commands.close() }
+    // The caller returns immediately; the FIFO worker drains accepted records and closes.
+    fun close() { queue.close { store.close() } }
 }

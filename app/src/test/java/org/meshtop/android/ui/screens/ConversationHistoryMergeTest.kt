@@ -112,4 +112,27 @@ class ConversationHistoryMergeTest {
         assertEquals(2, mergeConversationHistory(listOf(first.copy(draft = "old draft")), listOf(second)).size)
         assertNull(liveHistoryConversation(raw, emptyList(), listOf(channel.copy(historyToken = ""))))
     }
+
+    @Test fun shutdownBeforeLoadCompletesPreservesReadDraftAndSuppression() {
+        val read = msg("read", 100, "previous", unread = false)
+        val removed = msg("removed", 101, "cleared")
+        val saved = RadioChatArchive(radioA, conversations = listOf(
+            conv(read, draft = "unfinished").copy(clearedIds = listOf(removed.archiveId))))
+        val fresh = msg("fresh", 102, "new").copy(nativeSequence = 9)
+        val pending = RadioChatArchive(radioA, radioName = "Renamed", conversations = listOf(
+            conv(read.copy(unread = true), removed, fresh)))
+        val result = mergeShutdownArchive(saved, pending)
+        val merged = result.conversations.single()
+        assertEquals("Renamed", result.radioName)
+        assertEquals("unfinished", merged.draft)
+        assertEquals(listOf("read", "fresh"), merged.messages.map { it.archiveId })
+        assertFalse(merged.messages.first().unread)
+        assertEquals(1, merged.unread)
+        assertEquals(0L, merged.messages.last().nativeSequence)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun shutdownCannotMergeDifferentRadios() {
+        mergeShutdownArchive(RadioChatArchive(radioA), RadioChatArchive(radioB))
+    }
 }

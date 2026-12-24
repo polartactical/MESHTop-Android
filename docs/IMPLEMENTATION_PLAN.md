@@ -66,6 +66,8 @@
 
 - PR #43 (0.4.1-43): isolate each scan/GATT attempt on the main looper, bound setup and write failure recovery, stop scanning in the background, restore prior history read-only after a failed switch, and slow the idle pump. Manual reconnect only; no automatic transmissions or continuous background guarantees. Local compile and hardware acceptance pending.
 
+- PR #44 (0.4.1-44): ordered archive IO queues survive ordinary ViewModel teardown, prioritize background chat flush, reconcile final dirty revisions without cross-radio history merging, drain traffic commands, protect newer cached observations from delayed removals. No schema changes; normal shutdown is best-effort and hardware validation remains pending.
+
 ## First stable release — 0.5.0 target
 
 Feature freeze. Prioritize reliable existing functions rather than introducing new functionality. PR numbers are indicative and may move when regressions are found.
@@ -84,6 +86,7 @@ Before release, test direct/flood adverts, send/receive and acknowledgements on 
 
 ## Deferred beyond first stable release
 
+- Separate portable Windows companion client, after Android stability and release acceptance.
 - CoreScope backend and CHATTER UI (no active integration).
 - All geofence types and related alerts, including those based on periodic adverts.
 - New background notifications or continuous tracking.

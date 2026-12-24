@@ -27,11 +27,15 @@ Source changes address the initial GATT lifecycle findings: per-attempt generati
 | --- | --- | --- |
 | High | GATT callbacks check the current object but check/use can race with a new connection. Pairing/service discovery/descriptor operations and immediate write rejection paths need consistent failure recovery, including permission changes. Scan callbacks are not bound to a unique scan generation. | #43 source mitigations implemented; hardware acceptance outstanding, including write failure and stale callbacks. |
 | High | A failed or interrupted handshake can leave a history transition waiting for verified identity; never merge histories by name or reuse a stale send destination. | #43 restores prior history read-only on failure; #44 and hardware tests must verify switching and persistence. |
-| High | Async chat/traffic writes and ViewModel teardown need a clear durability boundary. Cancellation can leave pending writes; history-store closing may wait for a DB worker. | #44: test background/process death, retention and revision flush before defining any persistence guarantees. |
+| High | Async chat/traffic writes and ViewModel teardown need a clear durability boundary. Cancellation can leave pending writes; history-store closing may wait for a DB worker. | #44 source mitigation: serial process IO queues, best-effort final revision reconciliation and cutoff-aware removal. Owner must validate ordinary restart, retention, forced termination and storage failure; no process-death guarantee. |
 | Medium | The protocol pump runs regularly even when no link is ready; polling/observer work and Android background power policy are not yet characterized. | #43 reduces idle cadence and stops scanning on background; battery/CPU profiling and OS suspension acceptance remain pending. |
 | Medium | Map style callbacks, listener disposal, native annotations and memory pressure across repeated map opens/rotations require real-device regression testing. | #45: exercise online/offline/radio-only transitions, foreground/background and repeated navigation. |
 | Medium | Diagnostic exports intentionally include identities, packet metadata and reported locations. Local raw displays can be sensitive; copied metadata is not anonymous. | #47: review privacy wording and share flows; maintain local-only radio data. |
 | Release | Multi-hop repeater hardware validation and hour-long analytics/retention acceptance remain incomplete. Signing/upgrade/release configuration not verified. | Owner tests or document limitations before stable. Preserve application ID and user data. |
+
+## PR #44 follow-up — local persistence
+
+Source changes keep accepted archive operations ordered across ordinary ViewModel teardown, avoid closing the SQLite helper on the main thread, prioritize chat flush on background and reconcile the final dirty full-key archive. A delayed removal must not delete a newer observation. Existing schemas and profile keys are unchanged. Added source tests for FIFO draining, failure recovery, replay suppression and identity separation; they have not been executed. Process death can interrupt pending writes; node observations that have not reached SQLite are also not guaranteed durable.
 
 ## Owner acceptance checklist
 

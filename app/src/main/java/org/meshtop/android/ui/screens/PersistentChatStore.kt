@@ -64,7 +64,7 @@ internal class PersistentChatStore(context: Context) : SQLiteOpenHelper(
     /** Replace one radio's complete snapshot atomically; clearing a chat cannot leave old rows. */
     fun save(archive: RadioChatArchive, previous: RadioChatArchive?) {
         val key = archive.radioKey
-        require(watchKey(key) == key)
+        require(watchKey(key) == key && (previous == null || previous.radioKey == key))
         val db = writableDatabase
         db.beginTransaction()
         try {
@@ -74,7 +74,13 @@ internal class PersistentChatStore(context: Context) : SQLiteOpenHelper(
                 db.insertOrThrow("radios", null, radio)
             val prior = previous?.conversations.orEmpty().associateBy { it.historyId }
             val retained = archive.conversations.map { it.historyId }.toSet()
-            for (removed in prior.keys - retained) {
+            // The complete archive is authoritative even if the last write
+            // acknowledgement was lost during teardown (previous == null).
+            val storedIds = db.query("conversations", arrayOf("history_id"),
+                "radio_key=?", arrayOf(key), null, null, null).use { rows ->
+                buildSet { while (rows.moveToNext()) add(rows.getString(0)) }
+            }
+            for (removed in storedIds - retained) {
                 db.delete("conversations", "radio_key=? AND history_id=?", arrayOf(key, removed))
             }
             for (conversation in archive.conversations) {
