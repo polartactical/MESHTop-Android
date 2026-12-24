@@ -72,10 +72,10 @@ internal fun TrafficAnalyticsScreen(vm: RadioViewModel, openSavedAnalytics: Bool
     // immovable navigation rows above the charts in landscape.
     if (saved) SavedTrafficAnalyticsScreen(vm, modeSelector) { window ->
         vm.stageSavedTrafficExport(window)
-        saveCsv.launch("meshtop-saved-traffic-${System.currentTimeMillis()}.csv")
+        saveCsv.launch("meshhalla-saved-traffic-${System.currentTimeMillis()}.csv")
     } else LiveTrafficAnalyticsScreen(vm, modeSelector) { csv ->
         vm.stageTrafficExport(csv)
-        saveCsv.launch("meshtop-traffic-${System.currentTimeMillis()}.csv")
+        saveCsv.launch("meshhalla-traffic-${System.currentTimeMillis()}.csv")
     }
 }
 

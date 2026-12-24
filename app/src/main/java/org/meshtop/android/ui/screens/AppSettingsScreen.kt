@@ -1,9 +1,12 @@
 package org.meshtop.android.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -11,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -58,6 +62,12 @@ internal fun AppSettingsScreen(
     val offline by offlineMaps.state.collectAsState()
     val watch by watches.state.collectAsState()
     val archive by radio.savedTraffic.collectAsState()
+    var aboutOpen by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = aboutOpen) { aboutOpen = false }
+    if (aboutOpen) {
+        AboutScreen(onBack = { aboutOpen = false })
+        return
+    }
     var confirmReset by rememberSaveable { mutableStateOf(false) }
     var confirmRetention by rememberSaveable { mutableStateOf<Int?>(null) }
 
@@ -66,10 +76,17 @@ internal fun AppSettingsScreen(
             IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "Back") }
             Column(Modifier.weight(1f)) {
                 Text("Application settings", color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Text("MESHTop ${BuildConfig.VERSION_NAME}", color = SettingsMuted, fontSize = 11.sp)
+                Text("MeshHalla ${BuildConfig.VERSION_NAME}", color = SettingsMuted, fontSize = 11.sp)
             }
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item(key = "about") {
+                OutlinedButton(onClick = { aboutOpen = true }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Default.Info, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("About MeshHalla")
+                }
+            }
             item {
                 SettingsCard("Map") {
                     val basemaps = listOf(BASEMAP_ONLINE to "Online map", BASEMAP_RADIO_ONLY to "Radio-only map") +

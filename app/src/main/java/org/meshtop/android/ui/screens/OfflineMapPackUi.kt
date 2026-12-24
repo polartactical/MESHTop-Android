@@ -51,7 +51,7 @@ internal fun localBasemapJson(pack: OfflineMapPack?): String {
     }
     // No external glyphs, sprites, styles or tile URLs: radio-only and local packs
     // can display native annotations and GeoJSON overlays without Internet.
-    return JSONObject().put("version", 8).put("name", "MESHTop local basemap")
+    return JSONObject().put("version", 8).put("name", "MeshHalla local basemap")
         .put("sources", sources).put("layers", layers).toString()
 }
 

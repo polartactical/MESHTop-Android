@@ -352,7 +352,7 @@ internal fun MessageConversationScreen(
             onDismiss = { actionMessage = null },
             onCopy = {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("MESHTop message", message.text))
+                clipboard.setPrimaryClip(ClipData.newPlainText("MeshHalla message", message.text))
                 Toast.makeText(context, "Message copied", Toast.LENGTH_SHORT).show()
                 actionMessage = null
             },

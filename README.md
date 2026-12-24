@@ -1,6 +1,14 @@
-# MESHTop Android
+# MeshHalla (Android)
 
-Native Android companion client for MeshCore Companion Radio, based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-47 (RF configuration and radio settings).
+Native Android companion client for MeshCore Companion Radio, formerly MESHTop Android and based on the user-supplied MESHTop upstream source snapshot. Current development version: 0.4.1-48 (MeshHalla branding and About).
+
+## Branding and upgrade compatibility (0.4.1-48)
+
+MeshHalla adopts an original MH mesh-network launcher mark with dark background, teal mesh and light monogram. Adaptive launcher resources support Android launcher masks and an Android 13+ monochrome themed icon. Application settings → About MeshHalla displays version/build details, explicit project and attribution links, and the original upstream MIT license, notice and credits packaged as offline assets. The older upstream credits describe some desktop/firmware components that are not compiled into MeshHalla. Complete Android dependency/license and release privacy review remains scheduled for PR #49.
+
+The repository, package/namespace and application ID (`org.meshtop.android`, debug suffix `.debug`), local database and preference names, map pack storage, protocol implementation and debug export format identifier `MESHTop-debug-export` are unchanged. Display names and suggested traffic CSV filenames use MeshHalla. Existing installations can update in place when signed with the same key; no data migration or uninstall is required. Original MESHTop upstream and Map Pack Creator remain separate.
+
+Owner acceptance: compile locally, upgrade using the existing signing key, verify launcher name/icon in portrait/landscape, adaptive and themed icon if supported; open About, each offline notice and return using Back; inspect version, project links, map/messages/history, favorites, settings, and offline packs. The owner reported PR #47 looking good but did not test switching to another RF frequency. Actual frequency switching and read-back remain unverified. No build/test was performed for PR #48.
 
 ## Toolchain
 - Android Studio with Android SDK Platform 35

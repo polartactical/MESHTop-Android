@@ -1,4 +1,4 @@
-# MESHTop Android implementation plan
+# MeshHalla Android implementation plan (formerly MESHTop Android)
 
 ## Implemented in this protocol-alpha increment
 - Native Kotlin / Jetpack Compose application shell with responsive phone bottom navigation and tablet navigation rail.
@@ -73,6 +73,8 @@
 - PR #46 (0.4.1-46): fix the PR #45 Compose scope compile error in the compact message composer by capturing the outer measured height. Local rebuild pending; rebranding moves to #47.
 
 - PR #47 (0.4.1-47): editable RF parameters and separate TX power, two-stage explicit confirmations, limited offline reference preset dropdown, preserved client repeat mode, and extra acknowledgment setting. No automatic RF writes, regions or firmware changes; local acceptance pending. Rebranding direction: MeshHalla with M + H mesh motif, pending final name/design approval.
+
+- PR #48 (0.4.1-48): MeshHalla display branding, original MH mesh monogram launcher resources (adaptive and themed), About screen and bundled offline upstream attribution/license files. Keep application ID, local storage and diagnostic schema unchanged. Local installation/upgrade and launcher checks pending. Owner reported PR #47 looking good; actual frequency switching remains untested.
 
 ## First stable release — 0.5.0 target
 
