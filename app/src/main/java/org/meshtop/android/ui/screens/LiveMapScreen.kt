@@ -801,7 +801,7 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
                         Text(if (showDiagnostics) "Hide diagnostics" else "Show diagnostics", color = MapTeal)
                     }
                     if (showDiagnostics) {
-                        Text("MESHTop ${BuildConfig.VERSION_NAME}", color = MapTeal, fontSize = 11.sp)
+                        Text("MeshHalla ${BuildConfig.VERSION_NAME}", color = MapTeal, fontSize = 11.sp)
                         Text(if (styleReady) "Map style loaded" else "Waiting for map style…", color = MapMuted, fontSize = 10.sp)
                         Text("Basemap: $basemapLabel · style revision $styleRevision", color = MapMuted, fontSize = 10.sp)
                         desiredPack?.let { Text("Pack zoom: ${it.header.minZoom}–${it.header.maxZoom} · ${it.attribution}", color = MapMuted, fontSize = 10.sp) }
@@ -856,7 +856,7 @@ internal fun LiveMapScreen(vm: RadioViewModel, settings: AppSettingsViewModel, o
                     Toast.makeText(context, "Zoom into a smaller region first.", Toast.LENGTH_LONG).show()
                 } else {
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    clipboard.setPrimaryClip(ClipData.newPlainText("MESHTop offline pack command", command))
+                    clipboard.setPrimaryClip(ClipData.newPlainText("MeshHalla offline pack command", command))
                     Toast.makeText(context, "Pack command copied. Run it in tools/mappack on your computer.", Toast.LENGTH_LONG).show()
                 }
             },

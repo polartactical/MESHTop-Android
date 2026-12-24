@@ -41,6 +41,10 @@ Source changes keep accepted archive operations ordered across ordinary ViewMode
 
 Measured-space layout policy preserves navigation and compact settings access, reduces fixed headers when the keyboard is visible, makes feed controls/analytics scroll with content, and improves menu sizing and accessible control names. These are source-level mitigations, not a verified accessibility conformance claim. Local build, device rotation, split-screen/tablet, enlarged font and TalkBack testing are still required. No renderer, protocol, archive schema or application ID changes.
 
+## PR #47 and #48 follow-up — RF and branding
+
+Owner reported PR #47 working at a quick glance but did not test switching frequency. Do not claim frequency-switching or reconnect/read-back validation; it remains a release acceptance item alongside repeater and multi-hop coverage. PR #48 changes display name to MeshHalla and introduces adaptive/themed icon and About/upstream notices. Application ID, namespace, databases, settings and debug export format identifier retain their earlier names. Check the launcher and signed upgrade locally. Full dependency notices and privacy/release review remain pending (#49).
+
 ## Owner acceptance checklist
 
 - [ ] Compile locally. Confirm version 0.4.1-42 / versionCode 37.

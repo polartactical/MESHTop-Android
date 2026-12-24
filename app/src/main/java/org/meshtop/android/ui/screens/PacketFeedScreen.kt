@@ -111,10 +111,10 @@ private fun PacketFeedContent(vm: RadioViewModel) {
                             )
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "application/json"
-                                putExtra(Intent.EXTRA_SUBJECT, "MESHTop radio debug export")
+                                putExtra(Intent.EXTRA_SUBJECT, "MeshHalla radio debug export")
                                 putExtra(Intent.EXTRA_TEXT, export)
                             }
-                            context.startActivity(Intent.createChooser(intent, "Export MESHTop debug data"))
+                            context.startActivity(Intent.createChooser(intent, "Export MeshHalla debug data"))
                         } catch (_: Exception) {
                             Toast.makeText(context, "Could not export debug data", Toast.LENGTH_SHORT).show()
                         }

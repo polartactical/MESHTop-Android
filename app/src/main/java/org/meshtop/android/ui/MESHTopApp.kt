@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -29,6 +30,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
@@ -64,6 +67,7 @@ import org.meshtop.android.ui.screens.AppSettingsViewModel
 import org.meshtop.android.ui.screens.OfflineMapPackViewModel
 import org.meshtop.android.ui.screens.AppSettingsScreen
 import org.meshtop.android.BuildConfig
+import org.meshtop.android.R
 import java.text.DateFormat
 import java.util.Date
 
@@ -170,7 +174,8 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                     if (useRail) {
                         NavigationRail(containerColor = Panel, contentColor = Color.White) {
                             if (!shortWindow) {
-                                Text("M", color = Teal, fontSize = 25.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(16.dp))
+                                Image(painterResource(R.drawable.ic_meshhalla_badge), contentDescription = null,
+                                    modifier = Modifier.padding(vertical = 12.dp).size(48.dp))
                             }
                             // A short landscape rail may not fit all destinations.
                             // Scroll the rail independently so no tab becomes inaccessible.
@@ -202,7 +207,7 @@ fun MESHTopApp(vm: RadioViewModel = viewModel()) {
                         } else if (layout.compactHeader && selected != "SETTINGS") {
                             // Compact display mode removes the large title, not access to settings.
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("MESHTop", color = Teal, fontWeight = FontWeight.Bold,
+                                Text(stringResource(R.string.app_name), color = Teal, fontWeight = FontWeight.Bold,
                                     modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 IconButton(onClick = openSettings) {
                                     Icon(Icons.Default.Settings, "Application settings", tint = Teal)
@@ -238,8 +243,10 @@ private fun NavigationTabIcon(
 @Composable
 private fun Header(onSettings: () -> Unit, settingsOpen: Boolean) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Image(painterResource(R.drawable.ic_meshhalla_badge), contentDescription = null, modifier = Modifier.size(44.dp))
+        Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text("MESHTop", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold,
+            Text(stringResource(R.string.app_name), color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Bold,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("ANDROID  ·  MESHCORE COMPANION", color = Muted, fontSize = 10.sp, letterSpacing = 1.4.sp,
                 maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -292,7 +299,7 @@ private fun DiagnosticsScreen(vm: RadioViewModel, showRecentEvents: Boolean, ope
     }
     val diagnosticReport = remember(ble, radio, transport, handshakeStatus, parseError, protocolEvents, pumpStatus, historyStatus) {
         buildString {
-            appendLine("MESHTop Android diagnostics")
+            appendLine("MeshHalla Android diagnostics")
             appendLine("App version: ${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE})")
             appendLine("Build type: ${BuildConfig.BUILD_TYPE}; Git commit: ${BuildConfig.GIT_COMMIT}")
             appendLine("Transport: $transport")
@@ -333,13 +340,13 @@ private fun DiagnosticsScreen(vm: RadioViewModel, showRecentEvents: Boolean, ope
             val copied = runCatching {
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     ?: error("Clipboard unavailable")
-                clipboard.setPrimaryClip(ClipData.newPlainText("MESHTop diagnostics", diagnosticReport))
+                clipboard.setPrimaryClip(ClipData.newPlainText("MeshHalla diagnostics", diagnosticReport))
             }.isSuccess
             Toast.makeText(context, if (copied) "Diagnostics copied" else "Could not copy diagnostics", Toast.LENGTH_SHORT).show()
         }) { Text("Copy diagnostic report") }
         Text("Copied diagnostics omit raw frames and snapshot JSON, but contain radio identifiers.", color = Muted, fontSize = 10.sp)
         DiagnosticCard("APPLICATION BUILD", listOf(
-            "MESHTop version" to BuildConfig.VERSION_NAME,
+            "MeshHalla version" to BuildConfig.VERSION_NAME,
             "Version code" to BuildConfig.VERSION_CODE.toString(),
             "Build type" to BuildConfig.BUILD_TYPE,
             "Git commit" to BuildConfig.GIT_COMMIT
