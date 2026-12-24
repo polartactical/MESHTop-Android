@@ -61,4 +61,40 @@ class RadioConfigurationTest {
         assertFalse(RadioConfigRequest(RadioConfigOperation.JOIN_HASHTAG, "#test").validFor(full))
         assertTrue(RadioConfigRequest(RadioConfigOperation.RENAME_CHANNEL, "Renamed", 1).validFor(full))
     }
+
+    @Test fun rfParsingAndBounds() {
+        assertEquals(869618, rfWireUnits("869.618", 150000, 2500000))
+        assertEquals(62500, rfWireUnits("62,5", 7000, 500000))
+        assertNull(rfWireUnits("869.6181", 150000, 2500000))
+        assertNull(rfWireUnits("NaN", 7000, 500000))
+        assertNull(rfWireUnits("1", 7000, 500000))
+    }
+
+    @Test fun rfRequiresReportedRepeatModeAndValidHigherParameters() {
+        val base = connected()
+        val rf = RadioConfigRequest(RadioConfigOperation.RF_PARAMETERS, first = 869618,
+            second = 62500, third = 8, fourth = 8)
+        val newFirmware = base.copy(radioConfig = base.radioConfig.copy(firmwareCode = 13))
+        assertFalse(rf.validFor(newFirmware))
+        val repeat = newFirmware.copy(radioConfig = newFirmware.radioConfig.copy(clientRepeatMode = 1))
+        assertTrue(rf.validFor(repeat))
+        assertFalse(rf.copy(third = 13).validFor(repeat))
+        assertFalse(rf.copy(fourth = 4).validFor(repeat))
+        assertFalse(sameRadioConfigTarget(repeat, repeat.copy(radioConfig = repeat.radioConfig.copy(clientRepeatMode = 0))))
+        assertTrue(rf.validFor(base.copy(radioConfig = base.radioConfig.copy(firmwareCode = 8))))
+    }
+
+    @Test fun powerAndExtraAcksRequireKnownReportedValues() {
+        val base = connected()
+        val radio = base.copy(radioConfig = base.radioConfig.copy(firmwareCode = 13,
+            txPower = 10, maxTxPower = 22, multiAcks = 0))
+        val tx = RadioConfigRequest(RadioConfigOperation.TX_POWER, first = -3)
+        assertTrue(tx.validFor(radio))
+        assertFalse(tx.copy(first = 23).validFor(radio))
+        assertFalse(tx.copy(first = -10).validFor(radio))
+        val acks = RadioConfigRequest(RadioConfigOperation.MULTI_ACKS, first = 1)
+        assertTrue(acks.validFor(radio))
+        assertFalse(acks.copy(first = 2).validFor(radio))
+        assertFalse(acks.validFor(radio.copy(radioConfig = radio.radioConfig.copy(firmwareCode = 6))))
+    }
 }

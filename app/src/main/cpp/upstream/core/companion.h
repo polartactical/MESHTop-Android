@@ -225,6 +225,7 @@ class Companion {
   // Path hash size the radio uses for what it sends: 0 = 1 byte, 1 = 2 bytes, 2 = 3 bytes.
   // -1: the radio's firmware doesn't report it (older than 1.14), so the setting is hidden.
   int pathHashMode = -1;
+  int clientRepeatMode = -1;  // Device info v9+: -1 = not reported
   int fwCode = 0;  // FIRMWARE_VER_CODE from the device query (stats and discovery need 8+)
   RadioStats stats;
   bool statsUnsupported = false;
@@ -239,7 +240,7 @@ class Companion {
   bool configAvailable() const;
   bool configChannelsReady() const;
   // Android settings: one confirmed command at a time; a channel change also reads its slot back.
-  bool configure(int operation, const std::string &text, int first, int second);
+  bool configure(int operation, const std::string &text, int first, int second, int third = 0, int fourth = 0);
   AdvertSendState advertState = ADVERT_IDLE;
   bool advertFlood = false;
   int advertErrorCode = -1;

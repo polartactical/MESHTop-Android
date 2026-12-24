@@ -72,6 +72,8 @@
 
 - PR #46 (0.4.1-46): fix the PR #45 Compose scope compile error in the compact message composer by capturing the outer measured height. Local rebuild pending; rebranding moves to #47.
 
+- PR #47 (0.4.1-47): editable RF parameters and separate TX power, two-stage explicit confirmations, limited offline reference preset dropdown, preserved client repeat mode, and extra acknowledgment setting. No automatic RF writes, regions or firmware changes; local acceptance pending. Rebranding direction: MeshHalla with M + H mesh motif, pending final name/design approval.
+
 ## First stable release — 0.5.0 target
 
 Feature freeze. Prioritize reliable existing functions rather than introducing new functionality. PR numbers are indicative and may move when regressions are found.
@@ -83,9 +85,10 @@ Feature freeze. Prioritize reliable existing functions rather than introducing n
 | #44 | Data persistence, message history/replay, retention, cache cleanup and process lifecycle |
 | #45 | Portrait/landscape/tablet, keyboard and accessibility regression sweep |
 | #46 | Compile fix for PR #45 compact conversation composer |
-| #47 | Approved application name, launcher icon, About section, upstream credits |
-| #48 | Release documentation, privacy review, signing readiness and installation/upgrade checks |
-| #49 | 0.5.0-RC1 candidate, local regression validation and blocking fixes before stable |
+| #47 | Editable RF settings, confirmations, reference presets, extra acknowledgments |
+| #48 | Approved application name, launcher icon, About section, upstream credits |
+| #49 | Release documentation, privacy review, signing readiness and installation/upgrade checks |
+| #50 | 0.5.0-RC1 candidate, local regression validation and blocking fixes before stable |
 
 Before release, test direct/flood adverts, send/receive and acknowledgements on two radios, scan/disconnect/reconnect and switching radios, history/drafts/retention after app restart, online/offline/radio-only rendering, favorites and filters, long sessions, and portrait/landscape. Repeater and multi-hop claims require a real repeater or must be documented as not fully hardware-validated. Do not describe a radio acceptance as a remote delivery receipt. Keep Map Pack Creator 0.1.0 unchanged. Release signing is owner-controlled.
 
@@ -95,7 +98,7 @@ Before release, test direct/flood adverts, send/receive and acknowledgements on 
 - CoreScope backend and CHATTER UI (no active integration).
 - All geofence types and related alerts, including those based on periodic adverts.
 - New background notifications or continuous tracking.
-- Attachments/binary messages, advanced radio configuration and regional presets, private key management.
+- Attachments/binary messages, advanced radio configuration beyond PR #47 and live official preset synchronization, private key management.
 - Encrypted chat storage, export/backup, and reviewed legacy-history migration. Old name-keyed archive remains browseable, not automatically merged.
 - Additional upstream algorithms, map styles, packet animations, and major new map/analytics functions.
 
