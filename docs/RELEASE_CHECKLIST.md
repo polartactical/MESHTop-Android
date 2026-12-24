@@ -1,6 +1,6 @@
 # MeshHalla first-release checklist
 
-PR #49 (0.4.1-49, versionCode 44) is a source-only preparation increment. It does not certify any release APK or change the MeshCore protocol.
+PR #50 (0.5.0-RC1, versionCode 45) is the first release candidate. The owner confirmed the PR #49 debug and signed release APKs worked. The candidate changes optional local signing and release documentation only; it does not change the MeshCore protocol or certify the final release.
 
 ## Owner's local acceptance
 
@@ -13,9 +13,10 @@ PR #49 (0.4.1-49, versionCode 44) is a source-only preparation increment. It doe
 ## Distribution readiness
 
 - [ ] Resolve release dependencies locally with `gradlew.bat :app:dependencies --configuration releaseRuntimeClasspath`. Review licenses and notices of all resolved dependencies, native libraries and assets, including required notices for excluded META-INF resources. Include them in the distributed app and source as applicable. The packaged direct-family inventory is only a starting point.
-- [ ] Use Android Studio's Generate Signed Bundle/APK with the owner's release key. Retain the same signing identity for future updates of the same app ID. Do not commit keys, passwords or machine-specific settings.
+- [ ] Verify an unsigned release build with no optional signing properties, then configure all four local properties as described in [local release signing](RELEASE_SIGNING.md) and run `gradlew.bat :app:assembleRelease`. Use the existing release key from PR #49. Confirm an incomplete local configuration fails clearly; restore the valid configuration before testing the signed APK. Do not commit keys, passwords or machine-specific settings.
+- [ ] Check that the signed APK installs as an update of signed PR #49 without uninstalling or clearing local data. Check About reports 0.5.0-RC1 / 45. Confirm the debug and release variants are separate.
 - [ ] Verify the generated APK with Android SDK Build Tools' `apksigner verify --print-certs <signed-apk>`. Verify the application ID, version, packaged notices, and upgrade behavior on a device. The debug suffix remains separate from release.
-- [ ] Confirm the release artifact, changelog, license/credits, privacy notice and supported features before distribution. No Play Store readiness claim is made by this checklist.
+- [ ] Confirm the release artifact, [release notes](RELEASE_NOTES.md), license/credits, privacy notice and supported features before distribution. No Play Store readiness claim is made by this checklist.
 
 Official Android signing guide: https://developer.android.com/studio/publish/app-signing
 
